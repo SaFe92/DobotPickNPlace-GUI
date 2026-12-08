@@ -464,7 +464,7 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         self._rescale_image()
 
-    def run_analysis(self, IMG_PATH=None):
+    def run_analysis(self, IMG_PATH):
         img_path = IMG_PATH if isinstance(IMG_PATH, str) else ""
 
         if getattr(self, "model", None) is None:
@@ -502,12 +502,21 @@ class MainWindow(QMainWindow):
             return calibrate_system(None, image_bgr)
 
         self.current_task = Task(task)
-        self.current_task.signals.finished.connect(lambda res: (
-            setattr(self, "mm_per_pixel", res[0]),
-            setattr(self, "c0_px", res[1]),
-            setattr(self, "marker_corners", res[2]),
-            self.display_in_pyside(res[3], None, self.aruco_image_label)
-        ))
+
+        def on_finished(result):
+            mm_per_pixel, c0_px, marker_corners, disp = result
+            if mm_per_pixel is None or marker_corners is None:
+                if disp is not None:
+                    self.display_in_pyside(disp, None, self.aruco_image_label)
+                return
+
+            self.mm_per_pixel = mm_per_pixel
+            self.c0_px = c0_px
+            self.marker_corners = marker_corners
+            if disp is not None:
+                self.display_in_pyside(disp, None, self.aruco_image_label)
+
+        self.current_task.signals.finished.connect(on_finished)
         self.pool.start(self.current_task)
 
 
@@ -556,6 +565,7 @@ class MainWindow(QMainWindow):
     def disconnect_robot(self):
         if self.robot is not None:
             self.run_robot(self.robot.disconnect)
+            self.robot = None
 
     def go_home(self):
         self.run_robot(lambda: move_to_home(self.robot))

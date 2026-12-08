@@ -122,6 +122,7 @@ def save_reference_c1(robot):
     
 def calibrate_system(robot=None, image=None):
     """Calibrates aruco-marker to find mm_per_pixel and corners"""
+    disp = None
 
     if robot is not None:
         print("Moving robot to home-position")
