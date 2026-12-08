@@ -7,13 +7,17 @@ TIMEOUT_MS = 200
 TIMELIMIT_WITHOUT_FRAMES = 5.0
 
 class CameraFeed(QThread):
-    frame_ready = Signal(QImage)
+    frame_ready = Signal(QImage, int)
     failed = Signal(str)
 
-    def __init__(self, max_fps=15, parent=None):
+    def __init__(self, max_fps=15, parent=None, generation=0):
         super().__init__(parent)
         self._frame_interval = 1.0 / max_fps
-        self._running = True  
+        self._running = True
+        self._generation = generation
+        #snabb förklaring på vad det är jag försöker göra här. Vi sätter upp en "generation" för kameran och GUIn, en äldre generations bild ska inte läggas på Feeden.
+        #När vi klickar stopp på GUIt så uppdaterar vi dens generation medans de äldre bilderna är kvar i ganla generationen.
+        #i teorin så ska detta stoppa bilder från att visas efter vi tryckt på stopp, men det återstår att checkas.
 
     def stop(self):
         self._running = False
@@ -58,7 +62,7 @@ class CameraFeed(QThread):
 
                             image = QImage(data, width, height, row_bytes, qformat)
                             image = image.copy()
-                            self.frame_ready.emit(image)
+                            self.frame_ready.emit(image, self._generation)
                     elif time.monotonic() - latest_frame_time > TIMELIMIT_WITHOUT_FRAMES:
                         raise RuntimeError(f"Camera timed out")
                 finally:
