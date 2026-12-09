@@ -2,6 +2,7 @@ from config_manager import get_float, get_bool, get_int, get_str
 import cv2
 from roboflow import Roboflow
 import numpy as np
+import os
 
 
 
@@ -55,14 +56,59 @@ def load_roboflow_model(api_key=None, project_name=None, version=None):
     print(f"Model loaded: {project_name} v{version}")
     return model
 
+def load_local_model(weights_path=None):
+    """Load a local YOLO model"""
+    from ultralytics import YOLO
+
+    if weights_path is None:
+        weights_path = get_str("Model", "LOCAL_WEIGHTS", "weights.pt")
+    if not os.path.exists(weights_path):
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        weights_path = os.path.join(base_dir, weights_path)
+
+    if not os.path.exists(weights_path):
+        raise FileNotFoundError(f"Local weights not found: {weights_path}")
+
+    model = YOLO(weights_path)
+    print(f"Local YOLO model loaded: {os.path.basename(weights_path)}")
+    return model
+
+def load_model():
+    """Load local YOLO model or roboflows model based on config.ini"""
+    if get_bool("Model", "USE_LOCAL_MODEL", fallback=False):
+        return load_local_model()
+    return load_roboflow_model()
+
 
 def run_inference(model, image_path, confidence=None):
-    """Run segmentation inference on a single image."""
+    """Run segmentation inference on a single image. (YOLO or Roboflow)"""
+    
     if confidence is None:
         confidence = get_float("Model", "CONFIDENCE_THRESHOLD", 0.5)
 
+    if type(model).__module__.startswith("ultralytics"):
+        results = model.predict(source=image_path, conf=confidence, verbose=False)
+        r = results[0]
+        predictions = []
+        if r.boxes is not None:
+            masks_xy = r.masks.xy if r.masks is not None else None
+            for i, box in enumerate(r.boxes):
+                cx, cy, w, h = box.xywh[0].tolist()
+                cls_id = int(box.cls[0])
+                pred = {
+                    "x": cx,
+                    "y": cy,
+                    "width": w,
+                    "height": h,
+                    "confidence": float(box.conf[0]),
+                    "class": r.names[cls_id],
+                }
+                if masks_xy is not None and i < len(masks_xy) and len(masks_xy[i]) >= 3:
+                    pred["points"] = [{"x": float(px), "y": float(py)} for px, py in masks_xy[i]]
+                predictions.append(pred)
+        return {"predictions": predictions}
+
     prediction = model.predict(image_path, confidence=int(confidence * 100))
-    
     return prediction.json()
 
 import cv2

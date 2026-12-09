@@ -14,6 +14,7 @@ class LiveFeedWindow(MainWindow):
     def __init__(self):
         super().__init__()
         self.camera_feed = None
+        self.feed_generation = 0
         dock = QDockWidget("Live feed", self)
         dock.setWidget(self._build_feed_widget())
         dock.visibilityChanged.connect(self._on_dock_visibility)
@@ -43,20 +44,31 @@ class LiveFeedWindow(MainWindow):
         return widget
 
     def start_camera_feed(self):
-        self.stop_camera_feed()
-        self.camera_feed = CameraFeed(parent=self)
+        if not self.stop_camera_feed():
+            return
+        self.camera_feed = CameraFeed(
+            generation=self.feed_generation, parent=self
+        )
         self.camera_feed.frame_ready.connect(self.show_frame)
         self.camera_feed.failed.connect(lambda msg: print(f"ERROR: {msg}", file=sys.stderr))
         self.camera_feed.start()
 
     def stop_camera_feed(self):
+        self.feed_generation += 1
+        self.feed_label.clear()
+        self.feed_label.setText("Camera is off")
+
         if self.camera_feed is not None:
             self.camera_feed.stop()
-            self.camera_feed.wait(1000)
+            if not self.camera_feed.wait(1000):
+                print("ERROR: Camera feed thread did not stop within 1 second", file=sys.stderr)
+                return False
             self.camera_feed = None
-            self.feed_label.setText("Camera is off")
+        return True
 
-    def show_frame(self, image):
+    def show_frame(self, image, generation):
+        if generation != self.feed_generation:
+            return
         pixmap = QPixmap.fromImage(image).scaled(
             self.feed_label.size(), Qt.AspectRatioMode.KeepAspectRatio
         )

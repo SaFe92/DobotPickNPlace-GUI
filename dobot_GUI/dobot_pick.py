@@ -199,7 +199,7 @@ class DobotE6:
         if tool is None:
             tool = get_int("Robot Connection", "TOOL_INDEX", 0)
             
-        cmd = f"MovL(pose={{{x:.4f},{y:.4f},{z:.4f},{rx:.4f},{ry:.4f},{rz:.4f}}}"
+        cmd = f"MovJ(pose={{{x:.4f},{y:.4f},{z:.4f},{rx:.4f},{ry:.4f},{rz:.4f}}}"
         if user is not None:
             cmd += f",user={int(user)}"
         if tool is not None:
