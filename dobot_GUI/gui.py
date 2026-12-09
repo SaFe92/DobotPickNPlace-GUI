@@ -18,7 +18,7 @@ from config_manager import CONFIG_PATH, get_float, get_int, get_str, set_value
 from dobot_pick import DobotE6
 from functions import ( connect_robot, move_to_home, save_current_orientation_as_home, 
     save_reference_c0, save_reference_c1, calibrate_system, run_pick)
-from vision import load_roboflow_model, process_predictions, run_inference
+from vision import load_model, process_predictions, run_inference
 
 
 COLOR_WARNING = "#e6a200"
@@ -39,6 +39,12 @@ STYLE_EDIT = """
         color: #000000;
         border: 2px solid #0078d7;
         padding: 3px;
+    }
+    QComboBox QAbstractItemView {
+        background-color: #ffffff;
+        color: #000000;
+        selection-background-color: #0078d7;
+        selection-color: #ffffff;
     }
 """
 
@@ -282,6 +288,8 @@ class MainWindow(QMainWindow):
                 {"key": "PREVIEW_HEIGHT", "max_len": 10},
             ],
             "Model": [
+                {"key": "USE_LOCAL_MODEL", "options": ["0", "1"],},
+                {"key": "LOCAL_WEIGHTS", "max_len": 100},
                 {"key": "ROBOFLOW_API_KEY", "max_len": 50},
                 {"key": "ROBOFLOW_PROJECT", "max_len": 50},
                 {"key": "ROBOFLOW_MODEL_VERSION", "max_len": 10},
@@ -578,7 +586,7 @@ class MainWindow(QMainWindow):
 
     def load_AI_model(self):
         def task():
-            model = load_roboflow_model()
+            model = load_model()
             if model is not None:
                 self.model = model
                 print("Model load successfully!")
