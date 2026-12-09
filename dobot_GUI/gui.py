@@ -6,12 +6,12 @@ from datetime import datetime
 import numpy as np
 import cv2
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Qt
-from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor, QImage, QPixmap
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Qt, QSize
+from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor, QImage, QPixmap, QActionGroup, QAction
 from PySide6.QtWidgets import (
     QApplication, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget, QTabWidget, QGridLayout, QComboBox,
-    QSizePolicy, QScrollArea, QProgressDialog
+    QSizePolicy, QScrollArea, QProgressDialog, QStackedWidget, QToolBar, QStyle, QMessageBox, QToolButton
 )
 
 from config_manager import CONFIG_PATH, get_float, get_int, get_str, set_value
@@ -26,21 +26,24 @@ COLOR_ERROR = "#e05555"
 
 STYLE_LOCKED = """
     QLineEdit, QLineEdit:read-only, QComboBox, QComboBox:disabled {
-        background-color: #f0f0f0;
-        color: #000000;
-        border: 2px solid #cccccc;
-        padding: 3px;
+        background-color: #07111f;
+        color: #8cc2ff;
+        border: 1px solid #1e3e62;
+        border-radius: 6px;
+        padding: 4px 6px;
     }
 """
 
 STYLE_EDIT = """
     QLineEdit, QComboBox {
-        background-color: #ffffff;
-        color: #000000;
-        border: 2px solid #0078d7;
-        padding: 3px;
+        background-color: #162d4c;
+        color: #ffffff;
+        border: 2px solid #4a90e2;
+        border-radius: 6px;
+        padding: 4px 6px;
     }
 """
+
 
 def open_session_log():
     base_dir = os.path.dirname(os.path.abspath(CONFIG_PATH))
@@ -115,10 +118,156 @@ class Task(QRunnable):
             self.signals.error.emit(str(exc))
 class MainWindow(QMainWindow):
     def __init__(self):
-        super().__init__()
+        super().__init__() 
+
+        # Apply a unified dark blue and white theme across the entire window
+        self.setStyleSheet("""
+            /* Main window and base backgrounds */
+            QMainWindow, QWidget {
+                background-color: #0b192c;
+                color: #ffffff;
+                font-family: "Segoe UI", Arial, sans-serif;
+            }
+
+            /* Top icon toolbar */
+            QToolBar {
+                background-color: #07111f;
+                border-bottom: 1px solid #1e3e62;
+                padding: 0px;
+                spacing: 0px;                   
+            }
+            QToolButton {
+                background-color: transparent;
+                color: #b0c4de;
+                border: none;
+                border-radius: 0px;            
+                padding: 12px 16px;
+                min-width: 75px;
+                font-weight: bold;
+            }
+            QToolButton:hover {
+                background-color: #12253e;
+                color: #ffffff;
+            }
+            QToolButton:pressed {
+                background-color: #12253e;
+                padding: 12px 16px;
+            }
+            QToolButton:checked {
+                background-color: #1e3e62;
+                color: #ffffff;
+            }
+
+            /* Push buttons (including the 5-column Run grid) */
+            QPushButton {
+                background-color: #162d4c;
+                color: #ffffff;
+                border: 1px solid #2b5485;
+                border-radius: 10px;
+                padding: 10px 14px;
+                font-weight: bold;
+            }
+            QPushButton:hover {
+                background-color: #1f406b;
+                border: 1px solid #5aa2f8;
+            }
+            QPushButton:pressed {
+                background-color: #0f2038;
+            }
+            QPushButton:disabled {
+                background-color: #0e1d30;
+                color: #6c829d;
+                border: 1px solid #1a314d;
+            }
+
+            /* Group boxes (Connection, Robot controls, etc.) */
+            QGroupBox {
+                border: 1px solid #1e3e62;
+                border-radius: 8px;
+                margin-top: 12px;
+                padding-top: 10px;
+                font-weight: bold;
+                color: #ffffff;
+            }
+            QGroupBox::title {
+                subcontrol-origin: margin;
+                left: 12px;
+                padding: 0 6px;
+                color: #8cc2ff;
+            }
+
+            /* Inputs, dropdowns, and log output */
+            QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit {
+                background-color: #07111f;
+                color: #ffffff;
+                border: 1px solid #1e3e62;
+                border-radius: 6px;
+                padding: 5px;
+            }
+            QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {
+                border: 1px solid #4a90e2;
+            }
+
+            /* Inner tabs (from _build_tabs) */
+            QTabWidget::pane {
+                border: 1px solid #1e3e62;
+                border-radius: 6px;
+                background-color: #0b192c;
+            }
+            QTabBar::tab {
+                background-color: #07111f;
+                color: #b0c4de;
+                padding: 8px 16px;
+                border-top-left-radius: 6px;
+                border-top-right-radius: 6px;
+                margin-right: 2px;
+            }
+            QTabBar::tab:selected {
+                background-color: #162d4c;
+                color: #ffffff;
+                border-bottom: 2px solid #4a90e2;
+            }
+            
+            /* Scroll area on the Settings page */
+            QScrollArea, QScrollArea > QWidget > QWidget {
+                background-color: #0b192c;
+                border: none;
+            }
+
+            /* Dropdown list popup items */
+            QComboBox QAbstractItemView {
+                background-color: #07111f;
+                color: #ffffff;
+                selection-background-color: #1e3e62;
+                selection-color: #ffffff;
+                border: 1px solid #4a90e2;
+            }
+
+            /* Modern dark blue scrollbars */
+            QScrollBar:vertical {
+                background-color: #07111f;
+                width: 10px;
+                margin: 0px;
+                border-radius: 5px;
+            }
+            QScrollBar::handle:vertical {
+                background-color: #1e3e62;
+                min-height: 25px;
+                border-radius: 5px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background-color: #4a90e2;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+
+        """)
+
         self.setWindowTitle("Dobot Pick-and-Place")
         self.showNormal()
 
+        # 1. Initialize variables and existing components FIRST
         self.robot = None
         self.model = None
         self.mm_per_pixel = None
@@ -144,13 +293,55 @@ class MainWindow(QMainWindow):
         sys.stdout = self.out_stream
         sys.stderr = self.err_stream
 
-        central = QWidget()
-        layout = QVBoxLayout(central)
-        layout.addWidget(self._build_connection_group())
-        layout.addWidget(self._build_robot_group())
-        layout.addWidget(self.tab_widget, stretch=4)
-        layout.addWidget(self.log, stretch=1)
-        self.setCentralWidget(central)
+        # 2. Build the Home page (Connection group at the top, empty space below)
+        home_page = QWidget()
+        home_layout = QVBoxLayout(home_page)
+        home_layout.addWidget(self._build_connection_group())
+        home_layout.addStretch(1)
+
+        # 3. Create QStackedWidget for the pages
+        self.pages = QStackedWidget(self)
+        self.pages.currentChanged.connect(lambda idx: self.log.setVisible(idx in (0, 1)))
+        self.pages.addWidget(home_page)                                                    
+        self.pages.addWidget(self._build_run_page())                                     
+        self.pages.addWidget(self._build_settings_page())                                 
+        self.pages.addWidget(self.create_page("User guide", "........"))
+
+        # Put pages (stretch=7) above the log (stretch=1) so log stays compact at the bottom
+        central_container = QWidget(self)
+        main_vbox = QVBoxLayout(central_container)
+        main_vbox.setContentsMargins(10, 10, 10, 10)
+        main_vbox.setSpacing(8)
+        main_vbox.addWidget(self.pages, stretch=7)
+        main_vbox.addWidget(self.log, stretch=1)
+        self.log.setMaximumHeight(160)  # Keeps the log compact and not too tall
+        self.setCentralWidget(central_container)
+
+        # 4. Create the toolbar (the top bar)
+        toolbar = QToolBar("Main Menu", self)
+        toolbar.setIconSize(QSize(32, 32))
+        toolbar.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        toolbar.setMovable(False)
+        self.addToolBar(Qt.TopToolBarArea, toolbar)
+
+        # 5. Create ActionGroup and connect the icons
+        action_group = QActionGroup(self)
+        action_group.setExclusive(True)
+
+        home_icon = self.style().standardIcon(QStyle.SP_DirHomeIcon)
+        run_icon = self.style().standardIcon(QStyle.SP_MediaPlay)
+        settings_icon = self.style().standardIcon(QStyle.SP_FileDialogDetailedView)
+        guide_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_FileDialogContentsView)
+
+        # Make sure the index matches the order in self.pages above
+        self.add_tab(toolbar, action_group, home_icon, "Home", 0, selected=True)
+        self.add_tab(toolbar, action_group, run_icon, "Run", 1)
+        self.add_tab(toolbar, action_group, settings_icon, "Settings", 2)
+        self.add_tab(toolbar, action_group, guide_icon, "User guide", 3)
+
+        for btn in self.findChildren(QPushButton):
+            btn.setCursor(Qt.PointingHandCursor)
+
 
         if self.log_file is not None:
             print(f"Session log: {self.log_file.name}")
@@ -186,92 +377,111 @@ class MainWindow(QMainWindow):
             self.log_file.close()
         super().closeEvent(event)
 
-    def _build_connection_group(self):
-        box = QGroupBox("Connection")
-        row = QHBoxLayout(box)
+    def add_tab(self, toolbar, group, icon, text, page_index, selected=False):
+        action = QAction(icon, text, self)
+        action.setCheckable(True)
+        action.setChecked(selected)
+        
+        # Safely switch page when triggered
+        action.triggered.connect(lambda checked=False, idx=page_index: self.pages.setCurrentIndex(idx))
+        
+        group.addAction(action)
+        toolbar.addAction(action)
 
-        self.ip_edit = QLineEdit(get_str("Robot Connection", "ROBOT_IP", "192.168.5.1"))
-        self.port_edit = QLineEdit(str(get_int("Robot Connection", "ROBOT_PORT", 29999)))
-        self.port_edit.setFixedWidth(70)
 
-        connect_btn = QPushButton("Connect and Enable")
-        connect_btn.clicked.connect(self.on_connect)
-        disconnect_btn = QPushButton("Disconnect")
-        disconnect_btn.clicked.connect(self.disconnect_robot)
+    def create_page(self, title, description):
+        """Helper function to create the content for each tab."""
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setAlignment(Qt.AlignCenter)
+        
+        title_label = QLabel(f"<h1>{title}</h1>")
+        desc_label = QLabel(description)
+        
+        layout.addWidget(title_label)
+        layout.addWidget(desc_label)
+        return widget
 
-        row.addWidget(QLabel("IP:"))
-        row.addWidget(self.ip_edit)
-        row.addWidget(QLabel("Port:"))
-        row.addWidget(self.port_edit)
-        row.addWidget(connect_btn)
-        row.addWidget(disconnect_btn)
-        return box
+    def _build_run_page(self):
+        """Build the Run page with compact 5-column buttons on top and tabs below."""
+        page = QWidget()
+        main_layout = QVBoxLayout(page)
+        main_layout.setContentsMargins(10, 10, 10, 10)
+        main_layout.setSpacing(12)
 
-    def _build_robot_group(self):
-        box = QGroupBox("Robot")
-        row = QHBoxLayout(box)
+        # Top section: compact 5-column button grid
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(10)
 
-        enable_btn = QPushButton("Enable")
-        enable_btn.clicked.connect(lambda: self.run_robot(lambda: self.robot.enable()))
-
-        clear_btn = QPushButton("Clear Error")
-        clear_btn.clicked.connect(lambda: self.run_robot(lambda: self.robot.clear_error()))
-
-        home_btn = QPushButton("Home")
-        home_btn.clicked.connect(self.go_home)
-
-        save_home_button = QPushButton("Save home")
-        save_home_button.clicked.connect(self.save_home)
-        #
-
-        save_c0_button = QPushButton("Save C0")
-        save_c0_button.clicked.connect(lambda: self.run_robot(lambda: save_reference_c0(self.robot)))
-
-        save_c1_button = QPushButton("Save C1")
-        save_c1_button.clicked.connect(lambda: self.run_robot(lambda: save_reference_c1(self.robot)))
-        #
-        calibrate_button = QPushButton("Calibrate")
-        calibrate_button.clicked.connect(self.calibrate)
-
-        pick_button = QPushButton("Pick one")
-        pick_button.clicked.connect(
-            lambda: self.run_robot(
-                lambda: run_pick(
-                    self.robot, 
-                    self.model, 
-                    self.marker_corners, 
-                    image_callback=lambda img: self.display_in_pyside(img, None, self.result_image_label)
+        buttons = [
+            ("Enable", lambda: self.run_robot(lambda: self.robot.enable())),
+            ("Clear Error", lambda: self.run_robot(lambda: self.robot.clear_error())),
+            ("Home", self.go_home),
+            ("Save Home", self.confirm_save_home),
+            ("Calibrate", self.calibrate),
+            ("Save C0", lambda: self.run_robot(lambda: save_reference_c0(self.robot))),
+            ("Save C1", lambda: self.run_robot(lambda: save_reference_c1(self.robot))),
+            ("Pick One", lambda: (
+                self.tab_widget.setCurrentIndex(0),
+                self.run_robot(
+                    lambda: run_pick(
+                        self.robot,
+                        self.model,
+                        self.marker_corners,
+                        image_callback=lambda img: self.display_in_pyside(img, None, self.result_image_label)
+                    )
                 )
-            )
-        )
+            )),
+        ]
 
-        load_model_button = QPushButton("Load model")
-        load_model_button.clicked.connect(self.load_AI_model)
+        columns = 5
+        self.run_buttons = {}
 
-        segmentation_button = QPushButton("Segmentation")
-        segmentation_button.clicked.connect(self.run_analysis)
+        for index, (label, callback) in enumerate(buttons):
+            row = index // columns
+            col = index % columns
 
-        estop_btn = QPushButton("EMERGENCY STOP")
-        estop_btn.setStyleSheet("background-color: #c62828; color: white; font-weight: bold; border-radius: 10px; padding:5px")
-        estop_btn.clicked.connect(self.emergency_stop)
+            btn = QPushButton(label)
+            btn.setMinimumHeight(34) 
+            if callback:
+                btn.clicked.connect(callback)
 
-        for btn in (enable_btn, clear_btn, home_btn, save_home_button, save_c0_button, save_c1_button, calibrate_button, pick_button,
-                    segmentation_button, load_model_button):
-            row.addWidget(btn)
-        row.addStretch()
-        row.addWidget(estop_btn)
-        return box
+            grid.addWidget(btn, row, col)
+            self.run_buttons[label] = btn
 
-    # TESTING // Alexander
-    def _build_tabs(self):
-        tabs = QTabWidget()
+        main_layout.addLayout(grid)
 
+        # Bottom section: Segmentation and Calibration tabs
+        main_layout.addWidget(self.tab_widget, stretch=1)
+
+        return page
+
+    def confirm_save_home(self):
+        """Show a confirmation dialog before overwriting the Home position."""
+        msg = QMessageBox(self)
+        msg.setIcon(QMessageBox.Warning) 
+        msg.setWindowTitle("Confirm Save Home")
+        msg.setText("Are you sure you want to overwrite the current Home position?")
+        msg.setStandardButtons(QMessageBox.Ok | QMessageBox.Cancel)
+        msg.setDefaultButton(QMessageBox.Cancel)
+
+        for btn in msg.buttons():
+            btn.setCursor(Qt.PointingHandCursor)
+
+        if msg.exec() == QMessageBox.Ok:
+            self.save_home()
+
+
+    def _build_settings_page(self):
+        """Build the Settings page containing the scrollable Config panel."""
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
 
         content = QWidget()
         layout = QVBoxLayout(content)
+        layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(15)
 
         schema = {
@@ -297,8 +507,8 @@ class MainWindow(QMainWindow):
                 {"key": "X_OFFSET", "max_len": 15},
                 {"key": "Y_OFFSET", "max_len": 15},
                 {"key": "Z_OFFSET", "max_len": 15},
-                {"key": "X1_REF",       "max_len": 15},
-                {"key": "Y1_REF",       "max_len": 15},
+                {"key": "X1_REF", "max_len": 15},
+                {"key": "Y1_REF", "max_len": 15},
             ],
             "Robot Connection": [
                 {"key": "ROBOT_SPEED", "max_len": 10},
@@ -336,28 +546,126 @@ class MainWindow(QMainWindow):
 
         layout.addStretch(1)
         scroll.setWidget(content)
+        return scroll
 
-        tab2 = QWidget()
-        layout2 = QVBoxLayout(tab2)
-        layout2.setContentsMargins(0, 0, 0, 0)
 
-        self.result_image_label = QLabel("Segmentation results")
+    def _build_connection_group(self):
+        box = QGroupBox("Connection")
+        row = QHBoxLayout(box)
+
+        self.ip_edit = QLineEdit(get_str("Robot Connection", "ROBOT_IP", "192.168.5.1"))
+        self.port_edit = QLineEdit(str(get_int("Robot Connection", "ROBOT_PORT", 29999)))
+        self.port_edit.setFixedWidth(70)
+
+        connect_btn = QPushButton("Connect and Enable")
+        connect_btn.clicked.connect(self.on_connect)
+        disconnect_btn = QPushButton("Disconnect")
+        disconnect_btn.clicked.connect(self.disconnect_robot)
+
+        row.addWidget(QLabel("IP:"))
+        row.addWidget(self.ip_edit)
+        row.addWidget(QLabel("Port:"))
+        row.addWidget(self.port_edit)
+        row.addWidget(connect_btn)
+        row.addWidget(disconnect_btn)
+        return box
+
+    # def _build_robot_group(self):
+    #     box = QGroupBox("Robot")
+    #     row = QHBoxLayout(box)
+
+    #     enable_btn = QPushButton("Enable")
+    #     enable_btn.clicked.connect(lambda: self.run_robot(lambda: self.robot.enable()))
+
+    #     clear_btn = QPushButton("Clear Error")
+    #     clear_btn.clicked.connect(lambda: self.run_robot(lambda: self.robot.clear_error()))
+
+    #     home_btn = QPushButton("Home")
+    #     home_btn.clicked.connect(self.go_home)
+
+    #     save_home_button = QPushButton("Save home")
+    #     save_home_button.clicked.connect(self.save_home)
+    #     #
+
+    #     save_c0_button = QPushButton("Save C0")
+    #     save_c0_button.clicked.connect(lambda: self.run_robot(lambda: save_reference_c0(self.robot)))
+
+    #     save_c1_button = QPushButton("Save C1")
+    #     save_c1_button.clicked.connect(lambda: self.run_robot(lambda: save_reference_c1(self.robot)))
+    #     #
+    #     calibrate_button = QPushButton("Calibrate")
+    #     calibrate_button.clicked.connect(self.calibrate)
+
+    #     pick_button = QPushButton("Pick one")
+    #     pick_button.clicked.connect(
+    #         lambda: self.run_robot(
+    #             lambda: run_pick(
+    #                 self.robot, 
+    #                 self.model, 
+    #                 self.marker_corners, 
+    #                 image_callback=lambda img: self.display_in_pyside(img, None, self.result_image_label)
+    #             )
+    #         )
+    #     )
+
+    #     load_model_button = QPushButton("Load model")
+    #     load_model_button.clicked.connect(self.load_AI_model)
+
+    #     segmentation_button = QPushButton("Segmentation")
+    #     segmentation_button.clicked.connect(self.run_analysis)
+
+    #     estop_btn = QPushButton("EMERGENCY STOP")
+    #     estop_btn.setStyleSheet("background-color: #c62828; color: white; font-weight: bold; border-radius: 10px; padding:5px")
+    #     estop_btn.clicked.connect(self.emergency_stop)
+
+    #     for btn in (enable_btn, clear_btn, home_btn, save_home_button, save_c0_button, save_c1_button, calibrate_button, pick_button,
+    #                 segmentation_button, load_model_button):
+    #         row.addWidget(btn)
+    #     row.addStretch()
+    #     row.addWidget(estop_btn)
+    #     return box
+
+    # TESTING // Alexander
+    def _build_tabs(self):
+        """Build the Segmentation and Calibration tabs for the Run page."""
+        tabs = QTabWidget()
+
+        # Shared style for image preview areas
+        image_box_style = """
+            QLabel {
+                background-color: #07111f;
+                border: 2px dashed #1e3e62;
+                border-radius: 10px;
+                color: #8cc2ff;
+                font-size: 14px;
+                font-weight: bold;
+            }
+        """
+
+        # Tab 1: Segmentation
+        seg_tab = QWidget()
+        seg_layout = QVBoxLayout(seg_tab)
+        seg_layout.setContentsMargins(12, 12, 12, 12)
+
+        self.result_image_label = QLabel("Segmentation results will appear here")
         self.result_image_label.setAlignment(Qt.AlignCenter)
         self.result_image_label.setMinimumSize(1, 1)
-        layout2.addWidget(self.result_image_label)
+        self.result_image_label.setStyleSheet(image_box_style)
+        seg_layout.addWidget(self.result_image_label)
 
-        tab3 = QWidget()
-        layout3 = QVBoxLayout(tab3)
-        layout3.setContentsMargins(0, 0, 0, 0)
+        # Tab 2: Calibration
+        cal_tab = QWidget()
+        cal_layout = QVBoxLayout(cal_tab)
+        cal_layout.setContentsMargins(12, 12, 12, 12)
 
-        self.aruco_image_label = QLabel("Aruco marker detection")
+        self.aruco_image_label = QLabel("ArUco marker detection will appear here")
         self.aruco_image_label.setAlignment(Qt.AlignCenter)
         self.aruco_image_label.setMinimumSize(1, 1)
-        layout3.addWidget(self.aruco_image_label)
+        self.aruco_image_label.setStyleSheet(image_box_style)
+        cal_layout.addWidget(self.aruco_image_label)
 
-        tabs.addTab(scroll, "Config panel")
-        tabs.addTab(tab2, "Segmentation")
-        tabs.addTab(tab3, "Calibration")
+        tabs.addTab(seg_tab, "Segmentation")
+        tabs.addTab(cal_tab, "Calibration")
         return tabs
 
     def _add_category(self, layout, section, fields, cols=5):
@@ -464,51 +772,49 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         self._rescale_image()
 
-    def run_analysis(self, IMG_PATH=None):
-        img_path = IMG_PATH if isinstance(IMG_PATH, str) else ""
+    # def run_analysis(self, IMG_PATH=None):
+    #     img_path = IMG_PATH if isinstance(IMG_PATH, str) else ""
 
-        if getattr(self, "model", None) is None:
-            print("ERROR: Model not loaded yet!")
-            return
+    #     if getattr(self, "model", None) is None:
+    #         print("ERROR: Model not loaded yet!")
+    #         return
 
-        self.tab_widget.setCurrentIndex(1)
+    #     self.loading_dialog = QProgressDialog("Segmenting image...", "", 0, 0, self)
+    #     self.loading_dialog.setCancelButton(None)
+    #     self.loading_dialog.setWindowModality(Qt.WindowModal)
+    #     self.loading_dialog.show()
 
-        self.loading_dialog = QProgressDialog("Segmenting image...", "", 0, 0, self)
-        self.loading_dialog.setCancelButton(None)
-        self.loading_dialog.setWindowModality(Qt.WindowModal)
-        self.loading_dialog.show()
+    #     def task():
+    #         image_bgr = cv2.imread(img_path)
+    #         if image_bgr is None:
+    #             raise FileNotFoundError(f"Image not found: {img_path}")
+    #         return image_bgr, run_inference(self.model, img_path)
 
-        def task():
-            image_bgr = cv2.imread(img_path)
-            if image_bgr is None:
-                raise FileNotFoundError(f"Image not found: {img_path}")
-            return image_bgr, run_inference(self.model, img_path)
+    #     self.current_task = Task(task)
+    #     self.current_task.signals.finished.connect(lambda res: (
+    #         self.loading_dialog.close(),
+    #         self.tab_widget.setCurrentIndex(0),
+    #         self.display_in_pyside(res[0], res[1], self.result_image_label)
+    #     ))
+    #     self.current_task.signals.error.connect(lambda err: self.loading_dialog.close())
+    #     self.pool.start(self.current_task)
 
-        self.current_task = Task(task)
-        self.current_task.signals.finished.connect(lambda res: (
-            self.loading_dialog.close(),
-            self.tab_widget.setCurrentIndex(1),
-            self.display_in_pyside(res[0], res[1], self.result_image_label)
-        ))
-        self.current_task.signals.error.connect(lambda err: self.loading_dialog.close())
-        self.pool.start(self.current_task)
+    # def run_calibration(self, IMG_PATH=None):
+    #     img_path = IMG_PATH if isinstance(IMG_PATH, str) else ""
+    #     self.tab_widget.setCurrentIndex(1)
 
-    def run_calibration(self, IMG_PATH=None):
-        img_path = IMG_PATH if isinstance(IMG_PATH, str) else ""
-        self.tab_widget.setCurrentIndex(2)
+    #     def task():
+    #         image_bgr = cv2.imread(img_path)
+    #         return calibrate_system(None, image_bgr)
 
-        def task():
-            image_bgr = cv2.imread(img_path)
-            return calibrate_system(None, image_bgr)
-
-        self.current_task = Task(task)
-        self.current_task.signals.finished.connect(lambda res: (
-            setattr(self, "mm_per_pixel", res[0]),
-            setattr(self, "c0_px", res[1]),
-            setattr(self, "marker_corners", res[2]),
-            self.display_in_pyside(res[3], None, self.aruco_image_label)
-        ))
-        self.pool.start(self.current_task)
+    #     self.current_task = Task(task)
+    #     self.current_task.signals.finished.connect(lambda res: (
+    #         setattr(self, "mm_per_pixel", res[0]),
+    #         setattr(self, "c0_px", res[1]),
+    #         setattr(self, "marker_corners", res[2]),
+    #         self.display_in_pyside(res[3], None, self.aruco_image_label)
+    #     ))
+    #     self.pool.start(self.current_task)
 
 
 
@@ -569,6 +875,7 @@ class MainWindow(QMainWindow):
 
     def calibrate(self):
         def task():
+            self.tab_widget.setCurrentIndex(1)
             mm_per_pixel, c0_px, marker_corners, disp = calibrate_system(self.robot)
             if mm_per_pixel is not None and marker_corners is not None:
                 self.display_in_pyside(disp, None, self.aruco_image_label)
