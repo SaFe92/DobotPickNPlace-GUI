@@ -13,7 +13,6 @@ Example:
 
 import configparser
 import os
-from configupdater import ConfigUpdater
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.ini")
 
@@ -96,11 +95,16 @@ def set_value(section, key, value):
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
         lines = f.readlines()
 
+    current_section = None
     for i, line in enumerate(lines):
-        if line.lstrip().startswith(f"{key} ") or line.lstrip().startswith(f"{key}="):
-            prefix = line.split("=")[0]
-            lines[i] = f"{prefix}= {value}\n"
+        stripped = line.strip()
+        if stripped.startswith("["):
+            current_section = stripped[1:-1]
+        elif current_section == section and stripped.split("=", 1)[0].strip() == key:
+            lines[i] = f"{line.split('=', 1)[0]}= {value}\n"
             break
+    else:
+        raise KeyError(f"Option {key!r} not found in section {section!r}")
 
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         f.writelines(lines)

@@ -870,6 +870,7 @@ class MainWindow(QMainWindow):
     def disconnect_robot(self):
         if self.robot is not None:
             self.run_robot(self.robot.disconnect)
+            self.robot = None
 
     def go_home(self):
         self.run_robot(lambda: move_to_home(self.robot))
