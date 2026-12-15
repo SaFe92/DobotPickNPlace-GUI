@@ -21,6 +21,7 @@ class LiveFeedWindow(MainWindow):
         dock.setWidget(self._build_feed_widget())
         dock.visibilityChanged.connect(self._on_dock_visibility)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        self.apply_theme(self.high_contrast)
         QTimer.singleShot(0, self._auto_start_feed)
 
     def _build_feed_widget(self):
@@ -53,15 +54,7 @@ class LiveFeedWindow(MainWindow):
 
         self.adjust_overlay = QLabel("Adjusting...")
         self.adjust_overlay.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.adjust_overlay.setStyleSheet(
-            "background-color: rgba(7, 17, 31, 200); "
-            "color: #ffffff; "
-            "border: 1px solid #4a90e2; "
-            "border-radius: 6px; "
-            "padding: 6px 12px; "
-            "margin-top: 8px; "
-            "font-weight: bold;"
-        )
+        self.adjust_overlay.setStyleSheet(self.theme.overlay)
         self.adjust_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.adjust_overlay.hide()
         stack_layout.addWidget(
@@ -177,6 +170,11 @@ class LiveFeedWindow(MainWindow):
                 self.stop_camera_feed()
         elif not self._user_stopped and self.camera_feed is None:
             self.start_camera_feed()
+
+    def apply_theme(self, high_contrast):
+        super().apply_theme(high_contrast)
+        if hasattr(self, "adjust_overlay"):
+            self.adjust_overlay.setStyleSheet(self.theme.overlay)
 
     def closeEvent(self, event):
         self.stop_camera_feed()
