@@ -195,8 +195,6 @@ def run_pick(robot, model, marker_corners, image_callback=None):
         return False
 
 
-    temp_image_path = "_pipeline_frame.jpg"
-
     try:
         # Step 1: Move robot home before capturing image
         print("\n[1/5] Moving robot to Home...")
@@ -213,11 +211,10 @@ def run_pick(robot, model, marker_corners, image_callback=None):
         if frame is None:
             print("Error: No picture could be taken")
             return False
-        cv2.imwrite(temp_image_path, frame)
 
         # Step 3: Run AI inference
-        print("\n[3/5] Running Roboflow-detection...")        
-        result = run_inference(model, temp_image_path)
+        print("\n[3/5] Running detection...")        
+        result = run_inference(model, frame)
         processed_image, centroids = process_predictions(frame, result)
         print(f"  Found {len(centroids)} object(s)")
         if not centroids:
@@ -255,11 +252,6 @@ def run_pick(robot, model, marker_corners, image_callback=None):
     except Exception as e:
         print(f"ERROR during pick sequence: {e}")
         return False
-
-    # Cleanup
-    finally:
-        if os.path.exists(temp_image_path):
-            os.remove(temp_image_path)
         
 
 if __name__ == "__main__":
