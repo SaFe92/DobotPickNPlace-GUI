@@ -7,7 +7,7 @@ import numpy as np
 import cv2
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Qt, QSize, QThread, QThread
-from PySide6.QtGui import QColor, QPainter, QPen, QTextCharFormat, QTextCursor, QImage, QPixmap, QActionGroup, QAction
+from PySide6.QtGui import QColor, QPainter, QPen, QPainter, QPen, QTextCharFormat, QTextCursor, QImage, QPixmap, QActionGroup, QAction
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget, QTabWidget, QGridLayout, QComboBox,
