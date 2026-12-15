@@ -3,11 +3,37 @@ import cv2
 from roboflow import Roboflow
 import numpy as np
 import os
+import threading
 
+_frame_provider_lock = threading.Lock()
+_frame_provider = None
+
+
+def set_frame_provider(provider):
+    """Register a callable returning a fresh BGR frame from the active live feed."""
+    global _frame_provider
+    with _frame_provider_lock:
+        _frame_provider = provider
+
+
+def clear_frame_provider(provider):
+    """Unregister the active frame provider if it matches ``provider``."""
+    global _frame_provider
+    with _frame_provider_lock:
+        if _frame_provider is provider:
+            _frame_provider = None
 
 
 def capture_single_frame(use_webcam=None):
-    """Capture a single frame from camera (no preview)."""
+    """Capture a single frame from camera (reusing the live feed if active)."""
+    with _frame_provider_lock:
+        provider = _frame_provider
+
+    if provider is not None:
+        frame = provider()
+        if frame is not None:
+            return frame
+
     if use_webcam is None:
         use_webcam = get_bool("Camera", "USE_WEBCAM", fallback=False)
 
