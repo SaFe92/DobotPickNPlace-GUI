@@ -6,7 +6,7 @@ from datetime import datetime
 import numpy as np
 import cv2
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Qt, QSize
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Qt, QSize, QThread
 from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor, QImage, QPixmap, QActionGroup, QAction
 from PySide6.QtWidgets import (
     QApplication, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
@@ -123,8 +123,11 @@ class Task(QRunnable):
             print(f"ERROR: {exc}", file=sys.stderr)
             self.signals.error.emit(str(exc))
 class MainWindow(QMainWindow):
+    _display_image_requested = Signal(object, object, object)
+
     def __init__(self):
-        super().__init__() 
+        super().__init__()
+        self._display_image_requested.connect(self._display_in_pyside_main)
 
         # Apply a unified dark blue and white theme across the entire window
         self.setStyleSheet("""
@@ -737,6 +740,13 @@ class MainWindow(QMainWindow):
         layout.addLayout(cat_box)
 
     def display_in_pyside(self, image_bgr, result_json=None, label_widget=None):
+        if QThread.currentThread() is not self.thread():
+            img_copy = image_bgr.copy() if image_bgr is not None else None
+            self._display_image_requested.emit(img_copy, result_json, label_widget)
+            return
+        self._display_in_pyside_main(image_bgr, result_json, label_widget)
+
+    def _display_in_pyside_main(self, image_bgr, result_json=None, label_widget=None):
         if result_json is not None:
             processed_image, centroids = process_predictions(image_bgr, result_json)
         else:
@@ -883,8 +893,8 @@ class MainWindow(QMainWindow):
         self.run_robot(task)
 
     def calibrate(self):
+        self.tab_widget.setCurrentIndex(1)
         def task():
-            self.tab_widget.setCurrentIndex(1)
             mm_per_pixel, c0_px, marker_corners, disp = calibrate_system(self.robot)
             if mm_per_pixel is not None and marker_corners is not None:
                 self.display_in_pyside(disp, None, self.aruco_image_label)

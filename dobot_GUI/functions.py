@@ -132,7 +132,7 @@ def calibrate_system(robot=None, image=None):
             return None, None, None, disp
 
     print("Captures an image and looks for arucomarker")
-    mm_per_pixel, c0_px, marker_corners, disp = detect_aruco_and_calibrate()
+    mm_per_pixel, c0_px, marker_corners, disp = detect_aruco_and_calibrate(image=image)
     if mm_per_pixel is None or marker_corners is None:
         print("Calibration failed: No marker was found")
         return None, None, None, disp
