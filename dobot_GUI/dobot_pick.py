@@ -240,7 +240,9 @@ class DobotE6:
 def pick_object(robot: DobotE6,
                 x: float, y: float, z: float = None,
                 rx: float = 0.0, ry: float = 0.0, rz: float = 0.0,
-                user: int = None, tool: int = None):
+                user: int = None, tool: int = None,
+                drop_offset_x: float = 0.0, drop_offset_y: float = 0.0,
+                drop_offset_z: float = 0.0):
     """Execute a full pick-and-place sequence.
 
     Steps:
@@ -261,9 +263,9 @@ def pick_object(robot: DobotE6,
         tool = get_int("Robot Connection", "TOOL_INDEX", 2)
 
     safe_z = get_float("Robot Position", "SAFE_Z", 100.0)
-    drop_x = get_float("Robot Position", "DROP_X", 200.0)
-    drop_y = get_float("Robot Position", "DROP_Y", -200.0)
-    drop_z = get_float("Robot Position", "DROP_Z", 50)
+    drop_x = get_float("Robot Position", "DROP_X", 200.0) + drop_offset_x
+    drop_y = get_float("Robot Position", "DROP_Y", -200.0) + drop_offset_y
+    drop_z = get_float("Robot Position", "DROP_Z", 50) + drop_offset_z
     drop_position = (drop_x, drop_y, drop_z)
 
     print(f"\n--- Pick: ({x:.1f}, {y:.1f}, {z:.1f})  user={user}  tool={tool} ---")

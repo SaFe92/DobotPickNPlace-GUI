@@ -51,9 +51,12 @@ def load_roboflow_model(api_key=None, project_name=None, version=None):
 
     rf = Roboflow(api_key=api_key)
     project = rf.workspace().project(project_name)
-    model = project.version(version).model
+    models = project.version(version).models()
+    if not models:
+        raise RuntimeError(f"No trained models found for {project_name} v{version}")
+    model = models[0]
 
-    print(f"Model loaded: {project_name} v{version}")
+    print(f"Model loaded: {project_name} v{version} ({model.model_id})")
     return model
 
 def load_local_model(weights_path=None):

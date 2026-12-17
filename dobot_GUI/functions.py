@@ -178,8 +178,9 @@ def test_capture(robot=None):
         print(f"Could not take picture: {e}")
         return None
 
-def run_pick(robot, model, marker_corners, image_callback=None):
-    """Run the complete vision-to-pick pipeline."""
+def run_pick(robot, model, marker_corners, image_callback=None,
+             drop_offset_x=0, drop_offset_y=0, drop_offset_z=0):
+    """Run the complete vision-to-pick pipeline once."""
     print("=" * 60)
     print("FULL PIPELINE")
     print("=" * 60)
@@ -245,7 +246,9 @@ def run_pick(robot, model, marker_corners, image_callback=None):
 
         print(f"\n[5/5] Picking {best['class']} at ({tx:.1f}, {ty:.1f}, {tz_adj:.1f})...")
 
-        pick_object(robot, tx, ty, tz_adj, rx=rx, ry=ry, rz=rz)
+        pick_object(robot, tx, ty, tz_adj, rx=rx, ry=ry, rz=rz, 
+                    drop_offset_x=drop_offset_x, drop_offset_y=drop_offset_y,
+                    drop_offset_z=drop_offset_z)
         print("Pick successful!")
 
         move_to_home(robot)
@@ -260,6 +263,43 @@ def run_pick(robot, model, marker_corners, image_callback=None):
     finally:
         if os.path.exists(temp_image_path):
             os.remove(temp_image_path)
+
+def run_pick_all(robot, model, marker_corners, image_callback=None):
+    """Counts the objects in first picture and runs run_pick() that many times"""
+    if robot is None:
+        print("ERROR: No robot connected")
+        return False
+    if model is None:
+        print("ERROR: No Roboflow-model is loaded")
+        return False
+    if marker_corners is None:
+        print("ERROR: System not calibrated yet.")
+        return False
+
+    temp_image_path = "_count_frame.jpg"
+    try:
+        if not move_to_home(robot):
+            return False
+        frame = capture_single_frame()
+        if frame is None:
+            return False
+        cv2.imwrite(temp_image_path, frame)
+        result = run_inference(model, temp_image_path)
+        count = len(result.get("predictions", []))
+    finally:
+        if os.path.exists(temp_image_path):
+            os.remove(temp_image_path)
+
+    print(f"\n[Pick All] Found {count} object(s) to pick.")
+    for i in range(count):
+        print(f"\n Pick All: {i + 1}/{count}")
+        success = run_pick(robot, model, marker_corners, 
+                           image_callback=image_callback,
+                           drop_offset_x=-(i * 60.0))
+        if not success:
+            break
+    return True
+
         
 
 if __name__ == "__main__":

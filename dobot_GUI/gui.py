@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 from config_manager import CONFIG_PATH, get_float, get_int, get_str, set_value
 from dobot_pick import DobotE6
 from functions import ( connect_robot, move_to_home, save_current_orientation_as_home, 
-    save_reference_c0, save_reference_c1, calibrate_system, run_pick)
+    save_reference_c0, save_reference_c1, calibrate_system, run_pick, run_pick_all)
 from vision import load_model, process_predictions, run_inference
 
 
@@ -439,6 +439,17 @@ class MainWindow(QMainWindow):
                     )
                 )
             )),
+            ("Pick All", lambda: (
+                self.tab_widget.setCurrentIndex(0),
+                self.run_robot(
+                    lambda: run_pick_all(
+                        self.robot,
+                        self.model,
+                        self.marker_corners,
+                        image_callback=lambda img: self.display_in_pyside(img, None, self.result_image_label)
+                    )
+                )
+            ))
         ]
 
         columns = 5
