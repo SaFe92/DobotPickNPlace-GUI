@@ -14,7 +14,9 @@ from PySide6.QtWidgets import (
     QSizePolicy, QScrollArea, QProgressDialog, QStackedWidget, QToolBar, QStyle, QMessageBox, QToolButton
 )
 
-from config_manager import CONFIG_PATH, get_float, get_int, get_str, set_value
+from config_manager import (
+    CONFIG_PATH, add_change_listener, get_float, get_int, get_str, remove_change_listener, set_value
+)
 from dobot_pick import DobotE6
 from functions import ( connect_robot, move_to_home, save_current_orientation_as_home, 
     save_reference_c0, save_reference_c1, calibrate_system, run_pick)
@@ -123,8 +125,12 @@ class Task(QRunnable):
             print(f"ERROR: {exc}", file=sys.stderr)
             self.signals.error.emit(str(exc))
 class MainWindow(QMainWindow):
+    _setting_updated = Signal(str, str, str)
+
     def __init__(self):
-        super().__init__() 
+        super().__init__()
+        self._settings_widgets = {}
+        self._setting_updated.connect(self._update_setting_widget, Qt.QueuedConnection)
 
         # Apply a unified dark blue and white theme across the entire window
         self.setStyleSheet("""
@@ -307,11 +313,12 @@ class MainWindow(QMainWindow):
 
         # 3. Create QStackedWidget for the pages
         self.pages = QStackedWidget(self)
-        self.pages.currentChanged.connect(lambda idx: self.log.setVisible(idx in (0, 1)))
+        self.pages.currentChanged.connect(self._on_page_changed)
         self.pages.addWidget(home_page)                                                    
         self.pages.addWidget(self._build_run_page())                                     
         self.pages.addWidget(self._build_settings_page())                                 
         self.pages.addWidget(self.create_page("User guide", "........"))
+        add_change_listener(self._on_config_changed)
 
         # Put pages (stretch=7) above the log (stretch=1) so log stays compact at the bottom
         central_container = QWidget(self)
@@ -375,7 +382,38 @@ class MainWindow(QMainWindow):
         self.log.setTextCursor(cursor)
         self.log.ensureCursorVisible()
 
+    def _on_page_changed(self, idx):
+        self.log.setVisible(idx in (0, 1))
+        if idx == 2:
+            self.refresh_settings()
+
+    def _on_config_changed(self, section, key, value):
+        self._setting_updated.emit(section, key, value)
+
+    def _update_setting_widget(self, section, key, value):
+        w = self._settings_widgets.get((section, key))
+        if w is None:
+            return
+        if isinstance(w, QLineEdit):
+            if w.isReadOnly():
+                w.setText(value)
+        elif not w.isEnabled():
+            w.setCurrentText(value)
+
+    def refresh_settings(self):
+        """Reload all locked Settings fields from config.ini."""
+        for (section, key), w in self._settings_widgets.items():
+            locked = w.isReadOnly() if isinstance(w, QLineEdit) else not w.isEnabled()
+            if not locked:
+                continue
+            val = get_str(section, key, fallback="")
+            if isinstance(w, QLineEdit):
+                w.setText(val)
+            else:
+                w.setCurrentText(val)
+
     def closeEvent(self, event):
+        remove_change_listener(self._on_config_changed)
         print("Session ended.")
         sys.stdout = self._orig_stdout
         sys.stderr = self._orig_stderr
@@ -725,6 +763,7 @@ class MainWindow(QMainWindow):
                 w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
                 box.addWidget(w)
 
+                self._settings_widgets[(section, key)] = w
                 section_widgets.append((section, key, w))
                 row_box.addLayout(box, stretch=1)
 
