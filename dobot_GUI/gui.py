@@ -6,51 +6,48 @@ from datetime import datetime
 import numpy as np
 import cv2
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Qt, QSize
-from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor, QImage, QPixmap, QActionGroup, QAction
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Qt, QSize, QThread
+from PySide6.QtGui import QColor, QPainter, QPen, QTextCharFormat, QTextCursor, QImage, QPixmap, QActionGroup, QAction
 from PySide6.QtWidgets import (
-    QApplication, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+    QApplication, QCheckBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget, QTabWidget, QGridLayout, QComboBox,
-    QSizePolicy, QScrollArea, QProgressDialog, QStackedWidget, QToolBar, QStyle, QMessageBox, QToolButton
+    QSizePolicy, QScrollArea, QProgressDialog, QStackedWidget, QToolBar, QStyle, QStyleOptionButton, QMessageBox, QToolButton
 )
 
-from config_manager import (
-    CONFIG_PATH, add_change_listener, get_float, get_int, get_str, remove_change_listener, set_value
-)
+from config_manager import CONFIG_PATH, get_float, get_int, get_str, set_value
 from dobot_pick import DobotE6
 from functions import ( connect_robot, move_to_home, save_current_orientation_as_home, 
     save_reference_c0, save_reference_c1, calibrate_system, run_pick, run_pick_all)
 from vision import load_model, process_predictions, run_inference
+from themes import get_theme
 
 
-COLOR_WARNING = "#e6a200"
-COLOR_ERROR = "#e05555"
+class CrossCheckBox(QCheckBox):
+    """QCheckBox that paints a crisp black X inside the checked indicator."""
 
-STYLE_LOCKED = """
-    QLineEdit, QLineEdit:read-only, QComboBox, QComboBox:disabled {
-        background-color: #07111f;
-        color: #8cc2ff;
-        border: 1px solid #1e3e62;
-        border-radius: 6px;
-        padding: 4px 6px;
-    }
-"""
-
-STYLE_EDIT = """
-    QLineEdit, QComboBox {
-        background-color: #162d4c;
-        color: #ffffff;
-        border: 2px solid #4a90e2;
-        border-radius: 6px;
-        padding: 4px 6px;
-    }
-    QComboBox QAbstractItemView {
-        background-color: #ffffff;
-        color: #000000;
-        selection-background-color: #0078d7;
-        selection-color: #ffffff;
-    }
-"""
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.isChecked():
+            return
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        rect = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, opt, self)
+        inset = min(5, max(1, (min(rect.width(), rect.height()) - 2) // 2))
+        x1 = rect.left() + inset
+        y1 = rect.top() + inset
+        x2 = rect.right() - inset
+        y2 = rect.bottom() - inset
+        if x1 >= x2 or y1 >= y2:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor("#000000"))
+        pen.setWidthF(2.5)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.drawLine(x1, y1, x2, y2)
+        painter.drawLine(x1, y2, x2, y1)
+        painter.end()
 
 
 def open_session_log():
@@ -125,156 +122,16 @@ class Task(QRunnable):
             print(f"ERROR: {exc}", file=sys.stderr)
             self.signals.error.emit(str(exc))
 class MainWindow(QMainWindow):
-    _setting_updated = Signal(str, str, str)
+    _display_image_requested = Signal(object, object, object)
 
     def __init__(self):
         super().__init__()
-        self._settings_widgets = {}
-        self._setting_updated.connect(self._update_setting_widget, Qt.QueuedConnection)
+        self._display_image_requested.connect(self._display_in_pyside_main)
 
-        # Apply a unified dark blue and white theme across the entire window
-        self.setStyleSheet("""
-            /* Main window and base backgrounds */
-            QMainWindow, QWidget {
-                background-color: #0b192c;
-                color: #ffffff;
-                font-family: "Segoe UI", Arial, sans-serif;
-            }
-
-            /* Top icon toolbar */
-            QToolBar {
-                background-color: #07111f;
-                border-bottom: 1px solid #1e3e62;
-                padding: 0px;
-                spacing: 0px;                   
-            }
-            QToolButton {
-                background-color: transparent;
-                color: #b0c4de;
-                border: none;
-                border-radius: 0px;            
-                padding: 12px 16px;
-                min-width: 75px;
-                font-weight: bold;
-            }
-            QToolButton:hover {
-                background-color: #12253e;
-                color: #ffffff;
-            }
-            QToolButton:pressed {
-                background-color: #12253e;
-                padding: 12px 16px;
-            }
-            QToolButton:checked {
-                background-color: #1e3e62;
-                color: #ffffff;
-            }
-
-            /* Push buttons (including the 5-column Run grid) */
-            QPushButton {
-                background-color: #162d4c;
-                color: #ffffff;
-                border: 1px solid #2b5485;
-                border-radius: 10px;
-                padding: 10px 14px;
-                font-weight: bold;
-            }
-            QPushButton:hover {
-                background-color: #1f406b;
-                border: 1px solid #5aa2f8;
-            }
-            QPushButton:pressed {
-                background-color: #0f2038;
-            }
-            QPushButton:disabled {
-                background-color: #0e1d30;
-                color: #6c829d;
-                border: 1px solid #1a314d;
-            }
-
-            /* Group boxes (Connection, Robot controls, etc.) */
-            QGroupBox {
-                border: 1px solid #1e3e62;
-                border-radius: 8px;
-                margin-top: 12px;
-                padding-top: 10px;
-                font-weight: bold;
-                color: #ffffff;
-            }
-            QGroupBox::title {
-                subcontrol-origin: margin;
-                left: 12px;
-                padding: 0 6px;
-                color: #8cc2ff;
-            }
-
-            /* Inputs, dropdowns, and log output */
-            QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit {
-                background-color: #07111f;
-                color: #ffffff;
-                border: 1px solid #1e3e62;
-                border-radius: 6px;
-                padding: 5px;
-            }
-            QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {
-                border: 1px solid #4a90e2;
-            }
-
-            /* Inner tabs (from _build_tabs) */
-            QTabWidget::pane {
-                border: 1px solid #1e3e62;
-                border-radius: 6px;
-                background-color: #0b192c;
-            }
-            QTabBar::tab {
-                background-color: #07111f;
-                color: #b0c4de;
-                padding: 8px 16px;
-                border-top-left-radius: 6px;
-                border-top-right-radius: 6px;
-                margin-right: 2px;
-            }
-            QTabBar::tab:selected {
-                background-color: #162d4c;
-                color: #ffffff;
-                border-bottom: 2px solid #4a90e2;
-            }
-            
-            /* Scroll area on the Settings page */
-            QScrollArea, QScrollArea > QWidget > QWidget {
-                background-color: #0b192c;
-                border: none;
-            }
-
-            /* Dropdown list popup items */
-            QComboBox QAbstractItemView {
-                background-color: #07111f;
-                color: #ffffff;
-                selection-background-color: #1e3e62;
-                selection-color: #ffffff;
-                border: 1px solid #4a90e2;
-            }
-
-            /* Modern dark blue scrollbars */
-            QScrollBar:vertical {
-                background-color: #07111f;
-                width: 10px;
-                margin: 0px;
-                border-radius: 5px;
-            }
-            QScrollBar::handle:vertical {
-                background-color: #1e3e62;
-                min-height: 25px;
-                border-radius: 5px;
-            }
-            QScrollBar::handle:vertical:hover {
-                background-color: #4a90e2;
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0px;
-            }
-
-        """)
+        self.high_contrast = False
+        self.theme = get_theme(False)
+        self._settings_fields = []
+        self._category_dividers = []
 
         self.setWindowTitle("Dobot Pick-and-Place")
         self.showNormal()
@@ -305,20 +162,20 @@ class MainWindow(QMainWindow):
         sys.stdout = self.out_stream
         sys.stderr = self.err_stream
 
-        # 2. Build the Home page (Connection group at the top, empty space below)
+        # 2. Build the Home page (Connection group and Appearance toggle at the top)
         home_page = QWidget()
         home_layout = QVBoxLayout(home_page)
         home_layout.addWidget(self._build_connection_group())
+        home_layout.addWidget(self._build_appearance_group())
         home_layout.addStretch(1)
 
         # 3. Create QStackedWidget for the pages
         self.pages = QStackedWidget(self)
-        self.pages.currentChanged.connect(self._on_page_changed)
+        self.pages.currentChanged.connect(lambda idx: self.log.setVisible(idx in (0, 1)))
         self.pages.addWidget(home_page)                                                    
         self.pages.addWidget(self._build_run_page())                                     
         self.pages.addWidget(self._build_settings_page())                                 
         self.pages.addWidget(self.create_page("User guide", "........"))
-        add_change_listener(self._on_config_changed)
 
         # Put pages (stretch=7) above the log (stretch=1) so log stays compact at the bottom
         central_container = QWidget(self)
@@ -355,6 +212,8 @@ class MainWindow(QMainWindow):
         for btn in self.findChildren(QPushButton):
             btn.setCursor(Qt.PointingHandCursor)
 
+        self.apply_theme(False)
+
 
         if self.log_file is not None:
             print(f"Session log: {self.log_file.name}")
@@ -372,9 +231,9 @@ class MainWindow(QMainWindow):
         """Add one coloured line at the end of the log and scroll to it."""
         fmt = QTextCharFormat()
         if level == "error":
-            fmt.setForeground(QColor(COLOR_ERROR))
+            fmt.setForeground(QColor(self.theme.error_color))
         elif level == "warning":
-            fmt.setForeground(QColor(COLOR_WARNING))
+            fmt.setForeground(QColor(self.theme.warning_color))
 
         cursor = self.log.textCursor()
         cursor.movePosition(QTextCursor.End)
@@ -382,38 +241,7 @@ class MainWindow(QMainWindow):
         self.log.setTextCursor(cursor)
         self.log.ensureCursorVisible()
 
-    def _on_page_changed(self, idx):
-        self.log.setVisible(idx in (0, 1))
-        if idx == 2:
-            self.refresh_settings()
-
-    def _on_config_changed(self, section, key, value):
-        self._setting_updated.emit(section, key, value)
-
-    def _update_setting_widget(self, section, key, value):
-        w = self._settings_widgets.get((section, key))
-        if w is None:
-            return
-        if isinstance(w, QLineEdit):
-            if w.isReadOnly():
-                w.setText(value)
-        elif not w.isEnabled():
-            w.setCurrentText(value)
-
-    def refresh_settings(self):
-        """Reload all locked Settings fields from config.ini."""
-        for (section, key), w in self._settings_widgets.items():
-            locked = w.isReadOnly() if isinstance(w, QLineEdit) else not w.isEnabled()
-            if not locked:
-                continue
-            val = get_str(section, key, fallback="")
-            if isinstance(w, QLineEdit):
-                w.setText(val)
-            else:
-                w.setCurrentText(val)
-
     def closeEvent(self, event):
-        remove_change_listener(self._on_config_changed)
         print("Session ended.")
         sys.stdout = self._orig_stdout
         sys.stderr = self._orig_stderr
@@ -627,6 +455,34 @@ class MainWindow(QMainWindow):
         row.addWidget(disconnect_btn)
         return box
 
+    def _build_appearance_group(self):
+        box = QGroupBox("Appearance")
+        row = QHBoxLayout(box)
+
+        self.high_contrast_toggle = CrossCheckBox("High-contrast black theme")
+        self.high_contrast_toggle.setCursor(Qt.PointingHandCursor)
+        self.high_contrast_toggle.toggled.connect(self.apply_theme)
+
+        row.addWidget(self.high_contrast_toggle)
+        row.addStretch(1)
+        return box
+
+    def apply_theme(self, high_contrast):
+        """Switch between the default dark-blue theme and high-contrast black."""
+        self.high_contrast = bool(high_contrast)
+        self.theme = get_theme(self.high_contrast)
+        self.setStyleSheet(self.theme.stylesheet)
+
+        self.result_image_label.setStyleSheet(self.theme.image_box)
+        self.aruco_image_label.setStyleSheet(self.theme.image_box)
+
+        for w in self._settings_fields:
+            locked = w.isReadOnly() if isinstance(w, QLineEdit) else not w.isEnabled()
+            w.setStyleSheet(self.theme.field_locked if locked else self.theme.field_edit)
+
+        for line in self._category_dividers:
+            line.setStyleSheet(self.theme.divider)
+
     # def _build_robot_group(self):
     #     box = QGroupBox("Robot")
     #     row = QHBoxLayout(box)
@@ -687,18 +543,6 @@ class MainWindow(QMainWindow):
         """Build the Segmentation and Calibration tabs for the Run page."""
         tabs = QTabWidget()
 
-        # Shared style for image preview areas
-        image_box_style = """
-            QLabel {
-                background-color: #07111f;
-                border: 2px dashed #1e3e62;
-                border-radius: 10px;
-                color: #8cc2ff;
-                font-size: 14px;
-                font-weight: bold;
-            }
-        """
-
         # Tab 1: Segmentation
         seg_tab = QWidget()
         seg_layout = QVBoxLayout(seg_tab)
@@ -707,7 +551,7 @@ class MainWindow(QMainWindow):
         self.result_image_label = QLabel("Segmentation results will appear here")
         self.result_image_label.setAlignment(Qt.AlignCenter)
         self.result_image_label.setMinimumSize(1, 1)
-        self.result_image_label.setStyleSheet(image_box_style)
+        self.result_image_label.setStyleSheet(self.theme.image_box)
         seg_layout.addWidget(self.result_image_label)
 
         # Tab 2: Calibration
@@ -718,7 +562,7 @@ class MainWindow(QMainWindow):
         self.aruco_image_label = QLabel("ArUco marker detection will appear here")
         self.aruco_image_label.setAlignment(Qt.AlignCenter)
         self.aruco_image_label.setMinimumSize(1, 1)
-        self.aruco_image_label.setStyleSheet(image_box_style)
+        self.aruco_image_label.setStyleSheet(self.theme.image_box)
         cal_layout.addWidget(self.aruco_image_label)
 
         tabs.addTab(seg_tab, "Segmentation")
@@ -742,7 +586,8 @@ class MainWindow(QMainWindow):
 
         line = QWidget()
         line.setFixedHeight(1)
-        line.setStyleSheet("background-color: #cccccc;")
+        line.setStyleSheet(self.theme.divider)
+        self._category_dividers.append(line)
         cat_box.addWidget(line)
 
         section_widgets = []
@@ -770,11 +615,11 @@ class MainWindow(QMainWindow):
                     w.setText(val)
                     w.setReadOnly(True)
 
-                w.setStyleSheet(STYLE_LOCKED)
+                w.setStyleSheet(self.theme.field_locked)
                 w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                self._settings_fields.append(w)
                 box.addWidget(w)
 
-                self._settings_widgets[(section, key)] = w
                 section_widgets.append((section, key, w))
                 row_box.addLayout(box, stretch=1)
 
@@ -787,6 +632,13 @@ class MainWindow(QMainWindow):
         layout.addLayout(cat_box)
 
     def display_in_pyside(self, image_bgr, result_json=None, label_widget=None):
+        if QThread.currentThread() is not self.thread():
+            img_copy = image_bgr.copy() if image_bgr is not None else None
+            self._display_image_requested.emit(img_copy, result_json, label_widget)
+            return
+        self._display_in_pyside_main(image_bgr, result_json, label_widget)
+
+    def _display_in_pyside_main(self, image_bgr, result_json=None, label_widget=None):
         if result_json is not None:
             processed_image, centroids = process_predictions(image_bgr, result_json)
         else:
@@ -888,7 +740,7 @@ class MainWindow(QMainWindow):
                 w.setEnabled(locked)
                 val = w.currentText()
 
-            w.setStyleSheet(STYLE_EDIT if locked else STYLE_LOCKED)
+            w.setStyleSheet(self.theme.field_edit if locked else self.theme.field_locked)
 
             if not locked:
                 set_value(section, key, val)
@@ -933,8 +785,8 @@ class MainWindow(QMainWindow):
         self.run_robot(task)
 
     def calibrate(self):
+        self.tab_widget.setCurrentIndex(1)
         def task():
-            self.tab_widget.setCurrentIndex(1)
             mm_per_pixel, c0_px, marker_corners, disp = calibrate_system(self.robot)
             if mm_per_pixel is not None and marker_corners is not None:
                 self.display_in_pyside(disp, None, self.aruco_image_label)

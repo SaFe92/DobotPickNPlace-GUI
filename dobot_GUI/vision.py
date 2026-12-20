@@ -1,13 +1,41 @@
 from config_manager import get_float, get_bool, get_int, get_str
+import contextlib
 import cv2
 from roboflow import Roboflow
 import numpy as np
 import os
+import tempfile
+import threading
 
+_frame_provider_lock = threading.Lock()
+_frame_provider = None
+
+
+def set_frame_provider(provider):
+    """Register a callable returning a fresh BGR frame from the active live feed."""
+    global _frame_provider
+    with _frame_provider_lock:
+        _frame_provider = provider
+
+
+def clear_frame_provider(provider):
+    """Unregister the active frame provider if it matches ``provider``."""
+    global _frame_provider
+    with _frame_provider_lock:
+        if _frame_provider is provider:
+            _frame_provider = None
 
 
 def capture_single_frame(use_webcam=None):
-    """Capture a single frame from camera (no preview)."""
+    """Capture a single frame from camera (reusing the live feed if active)."""
+    with _frame_provider_lock:
+        provider = _frame_provider
+
+    if provider is not None:
+        frame = provider()
+        if frame is not None:
+            return frame
+
     if use_webcam is None:
         use_webcam = get_bool("Camera", "USE_WEBCAM", fallback=False)
 
@@ -59,8 +87,35 @@ def load_roboflow_model(api_key=None, project_name=None, version=None):
     print(f"Model loaded: {project_name} v{version} ({model.model_id})")
     return model
 
+def _to_numpy(value):
+    if hasattr(value, "detach"):
+        return value.detach().cpu().numpy()
+    return np.asarray(value)
+
+
+def _inference_context():
+    try:
+        import torch
+    except ImportError:
+        return contextlib.nullcontext()
+    return torch.inference_mode()
+
+
+def _select_pt_runtime():
+    try:
+        import torch
+    except ImportError:
+        return {"device": "cpu", "half": False}
+    if torch.cuda.is_available():
+        return {"device": "cuda:0", "half": True}
+    mps = getattr(torch.backends, "mps", None)
+    if mps is not None and mps.is_available():
+        return {"device": "mps", "half": False}
+    return {"device": "cpu", "half": False}
+
+
 def load_local_model(weights_path=None):
-    """Load a local YOLO model"""
+    """Load a local YOLO model, fuse layers, and warm up for fast inference."""
     from ultralytics import YOLO
 
     if weights_path is None:
@@ -73,7 +128,38 @@ def load_local_model(weights_path=None):
         raise FileNotFoundError(f"Local weights not found: {weights_path}")
 
     model = YOLO(weights_path)
-    print(f"Local YOLO model loaded: {os.path.basename(weights_path)}")
+    is_pt = str(weights_path).lower().endswith(".pt")
+    if is_pt:
+        try:
+            model.fuse()
+        except Exception:
+            pass
+        predict_kwargs = _select_pt_runtime()
+    else:
+        predict_kwargs = {}
+
+    dummy = np.zeros((640, 640, 3), dtype=np.uint8)
+    with _inference_context():
+        try:
+            model.predict(source=dummy, verbose=False, **predict_kwargs)
+        except Exception:
+            if predict_kwargs.get("half"):
+                predict_kwargs["half"] = False
+                model.predict(source=dummy, verbose=False, **predict_kwargs)
+            elif predict_kwargs.get("device") == "mps":
+                predict_kwargs["device"] = "cpu"
+                model.predict(source=dummy, verbose=False, **predict_kwargs)
+            else:
+                raise
+
+    model._dobot_predict_kwargs = predict_kwargs
+    if predict_kwargs:
+        mode_desc = f"device={predict_kwargs['device']}"
+        if predict_kwargs.get("half"):
+            mode_desc += ", fp16"
+        print(f"Local YOLO model loaded: {os.path.basename(weights_path)} ({mode_desc})")
+    else:
+        print(f"Local YOLO model loaded: {os.path.basename(weights_path)}")
     return model
 
 def load_model():
@@ -83,39 +169,57 @@ def load_model():
     return load_roboflow_model()
 
 
-def run_inference(model, image_path, confidence=None):
-    """Run segmentation inference on a single image. (YOLO or Roboflow)"""
+def run_inference(model, image_or_path, confidence=None):
+    """Run segmentation inference on an in-memory BGR image or file path. (YOLO or Roboflow)"""
     
     if confidence is None:
         confidence = get_float("Model", "CONFIDENCE_THRESHOLD", 0.5)
 
     if type(model).__module__.startswith("ultralytics"):
-        results = model.predict(source=image_path, conf=confidence, verbose=False)
+        predict_kwargs = getattr(model, "_dobot_predict_kwargs", {})
+        with _inference_context():
+            results = model.predict(
+                source=image_or_path,
+                conf=confidence,
+                verbose=False,
+                **predict_kwargs,
+            )
         r = results[0]
         predictions = []
-        if r.boxes is not None:
+        if r.boxes is not None and len(r.boxes) > 0:
+            xywh_arr = _to_numpy(r.boxes.xywh).reshape(-1, 4)
+            cls_arr = _to_numpy(r.boxes.cls).astype(int, copy=False).reshape(-1)
+            conf_arr = _to_numpy(r.boxes.conf).reshape(-1)
             masks_xy = r.masks.xy if r.masks is not None else None
-            for i, box in enumerate(r.boxes):
-                cx, cy, w, h = box.xywh[0].tolist()
-                cls_id = int(box.cls[0])
+            for i in range(len(xywh_arr)):
+                cx, cy, w, h = xywh_arr[i].tolist()
+                cls_id = int(cls_arr[i])
                 pred = {
-                    "x": cx,
-                    "y": cy,
-                    "width": w,
-                    "height": h,
-                    "confidence": float(box.conf[0]),
+                    "x": float(cx),
+                    "y": float(cy),
+                    "width": float(w),
+                    "height": float(h),
+                    "confidence": float(conf_arr[i]),
                     "class": r.names[cls_id],
                 }
                 if masks_xy is not None and i < len(masks_xy) and len(masks_xy[i]) >= 3:
-                    pred["points"] = [{"x": float(px), "y": float(py)} for px, py in masks_xy[i]]
+                    pred["points"] = np.asarray(masks_xy[i], dtype=np.int32)
                 predictions.append(pred)
         return {"predictions": predictions}
 
-    prediction = model.predict(image_path, confidence=int(confidence * 100))
-    return prediction.json()
+    if isinstance(image_or_path, np.ndarray):
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+            tmp_path = tmp.name
+        try:
+            cv2.imwrite(tmp_path, image_or_path)
+            prediction = model.predict(tmp_path, confidence=int(confidence * 100))
+            return prediction.json()
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
 
-import cv2
-import numpy as np
+    prediction = model.predict(image_or_path, confidence=int(confidence * 100))
+    return prediction.json()
 
 # Predefined tab10 color palette in BGR format
 TAB10_BGR = (
@@ -134,13 +238,13 @@ def process_predictions(image_bgr, result_json):
     text_thickness = 3
 
     processed_image = image_bgr.copy()
-    mask_overlay = processed_image.copy()
     detections = result_json.get("predictions", [])
     centroids = []
 
     if not detections:
         return processed_image, centroids
 
+    mask_overlay = None
     h, w = processed_image.shape[:2]
     font = cv2.FONT_HERSHEY_SIMPLEX
     pad = 10
@@ -152,8 +256,15 @@ def process_predictions(image_bgr, result_json):
         confidence = det['confidence']
         color = TAB10_BGR[i % 10]
 
-        if 'points' in det:
-            pts = np.array([(p['x'], p['y']) for p in det['points']], dtype=np.int32)
+        raw_pts = det.get('points')
+        if raw_pts is not None:
+            if isinstance(raw_pts, np.ndarray):
+                pts = raw_pts.astype(np.int32, copy=False)
+            else:
+                pts = np.array([(p['x'], p['y']) for p in raw_pts], dtype=np.int32)
+
+            if mask_overlay is None:
+                mask_overlay = processed_image.copy()
 
             # Code for colored contours
             cv2.fillPoly(mask_overlay, [pts], color)
@@ -181,7 +292,8 @@ def process_predictions(image_bgr, result_json):
     print(f"Segmentation Results — {len(detections)} object(s) detected")
 
     # Blend semi-transparent polygon fills
-    cv2.addWeighted(mask_overlay, 0.3, processed_image, 0.7, 0, dst=processed_image)
+    if mask_overlay is not None:
+        cv2.addWeighted(mask_overlay, 0.3, processed_image, 0.7, 0, dst=processed_image)
 
     for pts, color, class_name, confidence, cx, cy in parsed_items:
         if pts is not None:
