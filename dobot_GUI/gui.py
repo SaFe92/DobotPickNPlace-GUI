@@ -1,7 +1,6 @@
 import os
 import sys
 import threading
-import traceback
 from datetime import datetime
 import numpy as np
 import cv2
@@ -11,14 +10,13 @@ from PySide6.QtGui import QColor, QPainter, QPen, QTextCharFormat, QTextCursor, 
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget, QTabWidget, QGridLayout, QComboBox,
-    QSizePolicy, QScrollArea, QProgressDialog, QStackedWidget, QToolBar, QStyle, QStyleOptionButton, QMessageBox, QToolButton
+    QSizePolicy, QScrollArea, QStackedWidget, QToolBar, QStyle, QStyleOptionButton, QMessageBox
 )
 
 from config_manager import CONFIG_PATH, get_float, get_int, get_str, set_value
-from dobot_pick import DobotE6
 from functions import ( connect_robot, move_to_home, save_current_orientation_as_home, 
     save_reference_c0, save_reference_c1, calibrate_system, run_pick, run_pick_all)
-from vision import load_model, process_predictions, run_inference
+from vision import load_model
 from themes import get_theme
 
 
@@ -122,7 +120,7 @@ class Task(QRunnable):
             print(f"ERROR: {exc}", file=sys.stderr)
             self.signals.error.emit(str(exc))
 class MainWindow(QMainWindow):
-    _display_image_requested = Signal(object, object, object)
+    _display_image_requested = Signal(object, object)
 
     def __init__(self):
         super().__init__()
@@ -130,7 +128,6 @@ class MainWindow(QMainWindow):
 
         self.high_contrast = False
         self.theme = get_theme(False)
-        self._settings_fields = []
         self._settings_bindings = []
         self._category_dividers = []
 
@@ -140,7 +137,6 @@ class MainWindow(QMainWindow):
         # 1. Initialize variables and existing components FIRST
         self.robot = None
         self.model = None
-        self.mm_per_pixel = None
         self.marker_corners = None
 
         self.pool = QThreadPool()
@@ -264,20 +260,6 @@ class MainWindow(QMainWindow):
         group.addAction(action)
         toolbar.addAction(action)
 
-
-    def create_page(self, title, description):
-        """Helper function to create the content for each tab."""
-        widget = QWidget()
-        layout = QVBoxLayout(widget)
-        layout.setAlignment(Qt.AlignCenter)
-        
-        title_label = QLabel(f"<h1>{title}</h1>")
-        desc_label = QLabel(description)
-        
-        layout.addWidget(title_label)
-        layout.addWidget(desc_label)
-        return widget
-
     def _build_run_page(self):
         """Build the Run page with compact 5-column buttons on top and tabs below."""
         page = QWidget()
@@ -303,7 +285,7 @@ class MainWindow(QMainWindow):
                         self.robot,
                         self.model,
                         self.marker_corners,
-                        image_callback=lambda img: self.display_in_pyside(img, None, self.result_image_label)
+                        image_callback=lambda img: self.display_in_pyside(img, self.result_image_label)
                     )
                 )
             )),
@@ -314,7 +296,7 @@ class MainWindow(QMainWindow):
                         self.robot,
                         self.model,
                         self.marker_corners,
-                        image_callback=lambda img: self.display_in_pyside(img, None, self.result_image_label)
+                        image_callback=lambda img: self.display_in_pyside(img, self.result_image_label)
                     )
                 )
             ))
@@ -423,7 +405,6 @@ class MainWindow(QMainWindow):
                 {"key": "TOOL_INDEX", "max_len": 10},
             ],
             "Robot Position": [
-                {"key": "VERIFY_Z", "max_len": 15},
                 {"key": "SAFE_Z", "max_len": 15},
                 {"key": "HOME_X", "max_len": 15},
                 {"key": "HOME_Y", "max_len": 15},
@@ -435,17 +416,6 @@ class MainWindow(QMainWindow):
                 {"key": "DROP_Y", "max_len": 15},
                 {"key": "DROP_Z", "max_len": 15},
             ],
-            "Safety Limits": [
-                {"key": "WORKSPACE_X_MIN", "max_len": 15},
-                {"key": "WORKSPACE_X_MAX", "max_len": 15},
-                {"key": "WORKSPACE_Y_MIN", "max_len": 15},
-                {"key": "WORKSPACE_Y_MAX", "max_len": 15},
-            ],
-            "Debug Options": [
-                {"key": "SIMULATE_ROBOT", "options": ["0", "1"]},
-                {"key": "TEST_IMAGE", "max_len": 100},
-                {"key": "SAVE_DEBUG_IMAGES", "options": ["0", "1"]},
-            ]
         }
 
         for section, fields in schema.items():
@@ -573,7 +543,7 @@ class MainWindow(QMainWindow):
                 <p><i>Note: Control buttons are disabled while the robot is moving.</i></p>
             """),
             ("Configuration", """
-                <p>• Use the <b>Settings</b> tab to change pick offsets, robot speed, and workspace safety limits.</p>
+                <p>• Use the <b>Settings</b> tab to change pick offsets, robot speed, and camera/model settings.</p>
                 <p>• Click <b>Edit</b> on a section to unlock its fields, update the values, and click <b>Save</b> to write them to <code>config.ini</code>.</p>
             """),
         ]
@@ -669,7 +639,7 @@ class MainWindow(QMainWindow):
         self.result_image_label.setStyleSheet(self.theme.image_box)
         self.aruco_image_label.setStyleSheet(self.theme.image_box)
 
-        for w in self._settings_fields:
+        for _, _, w in self._settings_bindings:
             locked = w.isReadOnly() if isinstance(w, QLineEdit) else not w.isEnabled()
             w.setStyleSheet(self.theme.field_locked if locked else self.theme.field_edit)
 
@@ -754,7 +724,6 @@ class MainWindow(QMainWindow):
 
                 w.setStyleSheet(self.theme.field_locked)
                 w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-                self._settings_fields.append(w)
                 self._settings_bindings.append((section, key, w))
                 box.addWidget(w)
 
@@ -769,20 +738,15 @@ class MainWindow(QMainWindow):
         btn.clicked.connect(lambda: self.toggle_edit(section_widgets, btn))
         layout.addLayout(cat_box)
 
-    def display_in_pyside(self, image_bgr, result_json=None, label_widget=None):
+    def display_in_pyside(self, image_bgr, label_widget=None):
         if QThread.currentThread() is not self.thread():
             img_copy = image_bgr.copy() if image_bgr is not None else None
-            self._display_image_requested.emit(img_copy, result_json, label_widget)
+            self._display_image_requested.emit(img_copy, label_widget)
             return
-        self._display_in_pyside_main(image_bgr, result_json, label_widget)
+        self._display_in_pyside_main(image_bgr, label_widget)
 
-    def _display_in_pyside_main(self, image_bgr, result_json=None, label_widget=None):
-        if result_json is not None:
-            processed_image, centroids = process_predictions(image_bgr, result_json)
-        else:
-            processed_image = image_bgr
-
-        image_rgb = cv2.cvtColor(processed_image, cv2.COLOR_BGR2RGB)
+    def _display_in_pyside_main(self, image_bgr, label_widget=None):
+        image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
         h, w, ch = image_rgb.shape
         bytes_per_line = ch * w
         
@@ -903,10 +867,9 @@ class MainWindow(QMainWindow):
     def calibrate(self):
         self.tab_widget.setCurrentIndex(1)
         def task():
-            mm_per_pixel, c0_px, marker_corners, disp = calibrate_system(self.robot)
+            mm_per_pixel, _, marker_corners, disp = calibrate_system(self.robot)
             if mm_per_pixel is not None and marker_corners is not None:
-                self.display_in_pyside(disp, None, self.aruco_image_label)
-                self.mm_per_pixel = mm_per_pixel
+                self.display_in_pyside(disp, self.aruco_image_label)
                 self.marker_corners = marker_corners
         self.run_robot(task)
 
@@ -917,13 +880,6 @@ class MainWindow(QMainWindow):
                 self.model = model
                 print("Model load successfully!")
         self.pool.start(Task(task))
-
-    def emergency_stop(self):
-        if self.robot is None:
-            print("EMERGENCY STOP: not connected.", file=sys.stderr)
-            return
-        print("EMERGENCY STOP")
-        threading.Thread(target=self.robot.disable, daemon=True).start()
 
     def run_robot(self, fn):
         """Queue a robot command on the worker thread."""

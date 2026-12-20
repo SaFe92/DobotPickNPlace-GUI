@@ -1,9 +1,6 @@
 from dobot_pick import DobotE6, pick_object
 from config_manager import get_int, get_float, set_value
-from vision import detect_aruco_and_calibrate, capture_single_frame, run_inference, process_predictions, compute_pick_targets, load_roboflow_model
-import cv2
-import time
-import os
+from vision import detect_aruco_and_calibrate, capture_single_frame, run_inference, process_predictions, compute_pick_targets
 
 def connect_robot(ip=None, port=None):
     """Connects to the robot and returns the object"""
@@ -151,33 +148,6 @@ def calibrate_system(robot=None, image=None):
 
     return mm_per_pixel, c0_px, marker_corners, disp
 
-def test_capture(robot=None):
-    """Takes a picture and saves it at test_capture.png"""
-
-    if robot is not None:
-        print("Moving robot to home-position")
-        success = move_to_home(robot)
-        if not success:
-            print("Could not reach home position, canceling calibration")
-            return None
-
-    try:
-        frame = capture_single_frame()
-        if frame is None:
-            print("Error: No picture could be taken")
-            return None
-
-        print(f"Image size: {frame.shape[1]} x {frame.shape[0]} px")
-
-        cv2.imwrite("test_capture.png", frame)
-        print("Picture saved as 'test_capture.png'")
-
-        return frame
-
-    except Exception as e:
-        print(f"Could not take picture: {e}")
-        return None
-
 def run_pick(robot, model, marker_corners, image_callback=None,
              drop_offset_x=0, drop_offset_y=0, drop_offset_z=0):
     """Run the complete vision-to-pick pipeline once."""
@@ -199,12 +169,11 @@ def run_pick(robot, model, marker_corners, image_callback=None,
     try:
         # Step 1: Move robot home before capturing image
         print("\n[1/5] Moving robot to Home...")
-        if robot is not None:
-            print("Moving robot to home-position")
-            success = move_to_home(robot)
-            if not success:
-                print("Could not reach home position! Canceling.")
-                return False        
+        print("Moving robot to home-position")
+        success = move_to_home(robot)
+        if not success:
+            print("Could not reach home position! Canceling.")
+            return False        
 
         # Step 2: Capture image
         print("\n[2/5] Capturing image...")

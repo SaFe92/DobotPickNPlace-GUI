@@ -1,4 +1,4 @@
-﻿"""
+"""
 dobot_pick.py -- Dobot Magician E6 pick-and-place via TCP/IP (V4 API).
 
 Based on the official Dobot TCP-IP-Python-V4 API:
@@ -16,7 +16,7 @@ Students call pick_object() with coordinates from the vision pipeline.
  
 import socket
 import time
-from config_manager import get_float, get_str, get_int, get_bool
+from config_manager import get_float, get_str, get_int
 
 
 
@@ -127,11 +127,6 @@ class DobotE6:
         print(f"  EnableRobot -> {resp}")
         time.sleep(2)
 
-    def disable(self):
-        """Disable the robot arm."""
-        resp = self.send("DisableRobot()")
-        print(f"  DisableRobot -> {resp}")
-
     def clear_error(self):
         """Clear controller alarms."""
         resp = self.send("ClearError()")
@@ -155,10 +150,6 @@ class DobotE6:
             return int(resp.split("{")[1].split("}")[0])
         except (IndexError, ValueError):
             return -1
-
-    def get_pose(self) -> str:
-        """Return the raw GetPose() response string."""
-        return self.send("GetPose()")
 
     def wait_idle(self, timeout=30.0):
         """Block until the robot returns to mode 5 (idle) or timeout."""
