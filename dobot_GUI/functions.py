@@ -256,10 +256,7 @@ def run_pick(robot, model, marker_corners, image_callback=None,
         print(f"ERROR during pick sequence: {e}")
         return False
 
-    # Cleanup
-    finally:
-        if os.path.exists(temp_image_path):
-            os.remove(temp_image_path)
+    
 
 def run_pick_all(robot, model, marker_corners, image_callback=None):
     """Counts the objects in first picture and runs run_pick() that many times"""
@@ -273,19 +270,15 @@ def run_pick_all(robot, model, marker_corners, image_callback=None):
         print("ERROR: System not calibrated yet.")
         return False
 
-    temp_image_path = "_count_frame.jpg"
-    try:
-        if not move_to_home(robot):
-            return False
-        frame = capture_single_frame()
-        if frame is None:
-            return False
-        cv2.imwrite(temp_image_path, frame)
-        result = run_inference(model, temp_image_path)
-        count = len(result.get("predictions", []))
-    finally:
-        if os.path.exists(temp_image_path):
-            os.remove(temp_image_path)
+    
+    if not move_to_home(robot):
+        return False
+    frame = capture_single_frame()
+    if frame is None:
+        return False
+    result = run_inference(model, frame)
+    count = len(result.get("predictions", []))
+    
 
     print(f"\n[Pick All] Found {count} object(s) to pick.")
     for i in range(count):

@@ -408,7 +408,12 @@ def detect_aruco_and_calibrate(image=None, marker_size_mm=None, aruco_dict=None)
 
         # Mark the origin C0 (Yellow in BGR: (0, 255, 255))
         cv2.circle(disp, origin, 16, (0, 255, 255), -1, lineType=cv2.LINE_AA)
+        cv2.putText(disp, 'C0', (origin[0] - 55, origin[1] - 20), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (0, 255, 255), 3, cv2.LINE_AA)
 
+        # Mark C1 (Light blue in BGR: (255, 255, 0))
+        c1_pt = (int(c[1][0]), int(c[1][1]))
+        cv2.circle(disp, c1_pt, 16, (255, 255, 0), -1, lineType=cv2.LINE_AA)
+        cv2.putText(disp, 'C1', (c1_pt[0] + 20, c1_pt[1] - 20), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (255, 255, 0), 3, cv2.LINE_AA)
 
         return mm_per_pixel, c0_px, c, disp
 
