@@ -131,6 +131,7 @@ class MainWindow(QMainWindow):
         self.high_contrast = False
         self.theme = get_theme(False)
         self._settings_fields = []
+        self._settings_bindings = []
         self._category_dividers = []
 
         self.setWindowTitle("Dobot Pick-and-Place")
@@ -171,11 +172,14 @@ class MainWindow(QMainWindow):
 
         # 3. Create QStackedWidget for the pages
         self.pages = QStackedWidget(self)
-        self.pages.currentChanged.connect(lambda idx: self.log.setVisible(idx in (0, 1)))
         self.pages.addWidget(home_page)                                                    
         self.pages.addWidget(self._build_run_page())                                     
         self.pages.addWidget(self._build_settings_page())                                 
         self.pages.addWidget(self._build_user_guide_page())
+        self.pages.currentChanged.connect(lambda idx: (
+            self.log.setVisible(idx in (0, 1)),
+            self.refresh_settings() if idx == 2 else None,
+        ))
 
         # Put pages (stretch=7) above the log (stretch=1) so log stays compact at the bottom
         central_container = QWidget(self)
@@ -751,6 +755,7 @@ class MainWindow(QMainWindow):
                 w.setStyleSheet(self.theme.field_locked)
                 w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
                 self._settings_fields.append(w)
+                self._settings_bindings.append((section, key, w))
                 box.addWidget(w)
 
                 section_widgets.append((section, key, w))
@@ -819,7 +824,16 @@ class MainWindow(QMainWindow):
         first = section_widgets[0][2]
         locked = first.isReadOnly() if isinstance(first, QLineEdit) else not first.isEnabled()
 
+        reload_model = False
         for section, key, w in section_widgets:
+            if locked: # Extra kontroll, kan nog tas bort
+                fresh = get_str(section, key, fallback="")
+                if isinstance(w, QLineEdit):
+                    w.setText(fresh)
+                else:
+                    w.setCurrentText(fresh)
+
+
             if isinstance(w, QLineEdit):
                 w.setReadOnly(not locked)
                 val = w.text()
@@ -830,7 +844,23 @@ class MainWindow(QMainWindow):
             w.setStyleSheet(self.theme.field_edit if locked else self.theme.field_locked)
 
             if not locked:
+                if section == "Model" and key in ("USE_LOCAL_MODEL", "LOCAL_WEIGHTS", 
+                                                  "ROBOFLOW_API_KEY", "ROBOFLOW_PROJECT",
+                                                  "ROBOFLOW_MODEL_VERSION"):
+                    if get_str(section, key, fallback="") != val:
+                        reload_model = True
+                    
                 set_value(section, key, val)
+                if section == "Robot Connection" and key == "ROBOT_SPEED" and self.robot is not None:
+                    try:
+                        speed = int(val)
+                        self.run_robot(lambda s=speed: self.robot.set_speed(s))
+                    except ValueError:
+                        print("ERROR: ROBOT_SPEED must be a number (1-100)", file=sys.stderr)
+
+        if not locked and reload_model and self.model is not None:
+            print("Model settings changed - reloading AI model...")
+            self.load_AI_model()
 
         if locked:
             first.setFocus()
@@ -912,6 +942,17 @@ class MainWindow(QMainWindow):
             lambda _: [btn.setEnabled(True) for btn in self.run_buttons.values()]
         )
         self.pool.start(self._active_task)
+
+    def refresh_settings(self):
+        for section, key, w in self._settings_bindings:
+            is_locked = w.isReadOnly() if isinstance(w, QLineEdit) else not w.isEnabled()
+            if not is_locked:
+                continue
+            fresh = get_str(section, key, fallback="")
+            if isinstance(w, QLineEdit):
+                w.setText(fresh)
+            else:
+                w.setCurrentText(fresh)
 
 def run():
     app = QApplication(sys.argv)
