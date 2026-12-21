@@ -1,7 +1,6 @@
 import os
 import sys
 import threading
-import traceback
 from datetime import datetime
 import numpy as np
 import cv2
@@ -11,14 +10,14 @@ from PySide6.QtGui import QColor, QPainter, QPen, QTextCharFormat, QTextCursor, 
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget, QTabWidget, QGridLayout, QComboBox,
-    QSizePolicy, QScrollArea, QProgressDialog, QStackedWidget, QToolBar, QStyle, QStyleOptionButton, QMessageBox, QToolButton
+    QSizePolicy, QScrollArea, QStackedWidget, QToolBar, QStyle, QStyleOptionButton, QMessageBox
 )
 
 from config_manager import CONFIG_PATH, get_float, get_int, get_str, set_value
-from dobot_pick import DobotE6
 from functions import ( connect_robot, move_to_home, save_current_orientation_as_home, 
-    save_reference_c0, save_reference_c1, calibrate_system, run_pick)
-from vision import load_model, process_predictions, run_inference
+    save_reference_c0, save_reference_c1, calibrate_system, run_pick, run_pick_all,
+    pack_mode, unpack_mode)
+from vision import load_model
 from themes import get_theme
 
 
@@ -122,7 +121,7 @@ class Task(QRunnable):
             print(f"ERROR: {exc}", file=sys.stderr)
             self.signals.error.emit(str(exc))
 class MainWindow(QMainWindow):
-    _display_image_requested = Signal(object, object, object)
+    _display_image_requested = Signal(object, object)
 
     def __init__(self):
         super().__init__()
@@ -130,7 +129,7 @@ class MainWindow(QMainWindow):
 
         self.high_contrast = False
         self.theme = get_theme(False)
-        self._settings_fields = []
+        self._settings_bindings = []
         self._category_dividers = []
 
         self.setWindowTitle("Dobot Pick-and-Place")
@@ -139,7 +138,6 @@ class MainWindow(QMainWindow):
         # 1. Initialize variables and existing components FIRST
         self.robot = None
         self.model = None
-        self.mm_per_pixel = None
         self.marker_corners = None
 
         self.pool = QThreadPool()
@@ -171,11 +169,14 @@ class MainWindow(QMainWindow):
 
         # 3. Create QStackedWidget for the pages
         self.pages = QStackedWidget(self)
-        self.pages.currentChanged.connect(lambda idx: self.log.setVisible(idx in (0, 1)))
         self.pages.addWidget(home_page)                                                    
         self.pages.addWidget(self._build_run_page())                                     
         self.pages.addWidget(self._build_settings_page())                                 
-        self.pages.addWidget(self.create_page("User guide", "........"))
+        self.pages.addWidget(self._build_user_guide_page())
+        self.pages.currentChanged.connect(lambda idx: (
+            self.log.setVisible(idx in (0, 1)),
+            self.refresh_settings() if idx == 2 else None,
+        ))
 
         # Put pages (stretch=7) above the log (stretch=1) so log stays compact at the bottom
         central_container = QWidget(self)
@@ -260,20 +261,6 @@ class MainWindow(QMainWindow):
         group.addAction(action)
         toolbar.addAction(action)
 
-
-    def create_page(self, title, description):
-        """Helper function to create the content for each tab."""
-        widget = QWidget()
-        layout = QVBoxLayout(widget)
-        layout.setAlignment(Qt.AlignCenter)
-        
-        title_label = QLabel(f"<h1>{title}</h1>")
-        desc_label = QLabel(description)
-        
-        layout.addWidget(title_label)
-        layout.addWidget(desc_label)
-        return widget
-
     def _build_run_page(self):
         """Build the Run page with compact 5-column buttons on top and tabs below."""
         page = QWidget()
@@ -287,13 +274,13 @@ class MainWindow(QMainWindow):
         grid.setVerticalSpacing(10)
 
         buttons = [
-            ("Enable", lambda: self.run_robot(lambda: self.robot.enable())),
-            ("Clear Error", lambda: self.run_robot(lambda: self.robot.clear_error())),
             ("Home", self.go_home),
+            ("Pack", self.pack),
+            ("Unpack", self.unpack),
             ("Save Home", self.confirm_save_home),
             ("Calibrate", self.calibrate),
-            ("Save C0", lambda: self.run_robot(lambda: save_reference_c0(self.robot))),
-            ("Save C1", lambda: self.run_robot(lambda: save_reference_c1(self.robot))),
+            ("Save C0", self.confirm_save_c0),
+            ("Save C1", self.confirm_save_c1),
             ("Pick One", lambda: (
                 self.tab_widget.setCurrentIndex(0),
                 self.run_robot(
@@ -301,10 +288,21 @@ class MainWindow(QMainWindow):
                         self.robot,
                         self.model,
                         self.marker_corners,
-                        image_callback=lambda img: self.display_in_pyside(img, None, self.result_image_label)
+                        image_callback=lambda img: self.display_in_pyside(img, self.result_image_label)
                     )
                 )
             )),
+            ("Pick All", lambda: (
+                self.tab_widget.setCurrentIndex(0),
+                self.run_robot(
+                    lambda: run_pick_all(
+                        self.robot,
+                        self.model,
+                        self.marker_corners,
+                        image_callback=lambda img: self.display_in_pyside(img, self.result_image_label)
+                    )
+                )
+            ))
         ]
 
         columns = 5
@@ -329,12 +327,12 @@ class MainWindow(QMainWindow):
 
         return page
 
-    def confirm_save_home(self):
-        """Show a confirmation dialog before overwriting the Home position."""
+    def _confirm_action(self, title, text, action):
+        """Show a confirmation dialog before overwriting a saved position."""
         msg = QMessageBox(self)
-        msg.setIcon(QMessageBox.Warning) 
-        msg.setWindowTitle("Confirm Save Home")
-        msg.setText("Are you sure you want to overwrite the current Home position?")
+        msg.setIcon(QMessageBox.Warning)
+        msg.setWindowTitle(title)
+        msg.setText(text)
         msg.setStandardButtons(QMessageBox.Ok | QMessageBox.Cancel)
         msg.setDefaultButton(QMessageBox.Cancel)
 
@@ -342,8 +340,28 @@ class MainWindow(QMainWindow):
             btn.setCursor(Qt.PointingHandCursor)
 
         if msg.exec() == QMessageBox.Ok:
-            self.save_home()
+            action()
 
+    def confirm_save_home(self):
+        self._confirm_action(
+            "Confirm Save Home",
+            "Are you sure you want to overwrite the current Home position?",
+            self.save_home
+        )
+
+    def confirm_save_c0(self):
+        self._confirm_action(
+            "Confirm Save C0",
+            "Are you sure you want to overwrite the current C0 reference position?",
+            lambda: self.run_robot(lambda: save_reference_c0(self.robot))
+        )
+
+    def confirm_save_c1(self):
+        self._confirm_action(
+            "Confirm Save C1",
+            "Are you sure you want to overwrite the current C1 reference position?",
+            lambda: self.run_robot(lambda: save_reference_c1(self.robot))
+        )
 
     def _build_settings_page(self):
         """Build the Settings page containing the scrollable Config panel."""
@@ -390,7 +408,6 @@ class MainWindow(QMainWindow):
                 {"key": "TOOL_INDEX", "max_len": 10},
             ],
             "Robot Position": [
-                {"key": "VERIFY_Z", "max_len": 15},
                 {"key": "SAFE_Z", "max_len": 15},
                 {"key": "HOME_X", "max_len": 15},
                 {"key": "HOME_Y", "max_len": 15},
@@ -402,17 +419,6 @@ class MainWindow(QMainWindow):
                 {"key": "DROP_Y", "max_len": 15},
                 {"key": "DROP_Z", "max_len": 15},
             ],
-            "Safety Limits": [
-                {"key": "WORKSPACE_X_MIN", "max_len": 15},
-                {"key": "WORKSPACE_X_MAX", "max_len": 15},
-                {"key": "WORKSPACE_Y_MIN", "max_len": 15},
-                {"key": "WORKSPACE_Y_MAX", "max_len": 15},
-            ],
-            "Debug Options": [
-                {"key": "SIMULATE_ROBOT", "options": ["0", "1"]},
-                {"key": "TEST_IMAGE", "max_len": 100},
-                {"key": "SAVE_DEBUG_IMAGES", "options": ["0", "1"]},
-            ]
         }
 
         for section, fields in schema.items():
@@ -421,6 +427,177 @@ class MainWindow(QMainWindow):
         layout.addStretch(1)
         scroll.setWidget(content)
         return scroll
+
+
+    def _build_user_guide_page(self):
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(32, 28, 32, 28)
+        layout.setSpacing(24)
+
+        # Page header
+        title = QLabel("User Guide — Dobot Pick-and-Place")
+        title.setStyleSheet("font-size: 26px; font-weight: bold; color: #ffffff; margin-bottom: 4px;")
+        subtitle = QLabel("How to install the required software, set up the hardware, and run the robot.")
+        subtitle.setStyleSheet("font-size: 16px; color: #8cc2ff; margin-bottom: 10px;")
+
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+
+        # Highlighted mandatory first step banner
+        must_do_box = QGroupBox("IMPORTANT — DO THIS FIRST")
+        must_do_box.setStyleSheet("""
+            QGroupBox {
+                background-color: #10243e;
+                border: 2px solid #38bdf8;
+                border-radius: 10px;
+                margin-top: 16px;
+                padding-top: 18px;
+                font-size: 18px;
+                font-weight: bold;
+            }
+            QGroupBox::title {
+                subcontrol-origin: margin;
+                left: 16px;
+                padding: 0 8px;
+                color: #38bdf8;
+            }
+        """)
+        must_do_layout = QVBoxLayout(must_do_box)
+        must_do_layout.setContentsMargins(22, 22, 22, 22)
+
+        must_do_lbl = QLabel("""
+            <style>
+                p { margin-top: 0px; margin-bottom: 14px; line-height: 1.65; }
+                ul, ol { margin-top: 6px; margin-bottom: 16px; }
+                li { margin-bottom: 10px; line-height: 1.65; }
+            </style>
+
+            <p style="font-size: 19px; color: #38bdf8;"><b>Install Required Software</b></p>
+
+            <p style="font-size: 17px; color: #ffffff; margin-top: 18px;"><b>DobotStudio Pro (Needed to put the robot in TCP mode)</b></p>
+            <ul>
+                <li><b>Windows:</b>
+                    <ul>
+                        <li>Go to the <a href="https://portal.dobot-robots.com/home" style="color: #38bdf8;">Dobot Download Center</a>, select <b>Educational Products > Magician E6</b>, select <b>Software</b> under file types and download <b>DobotStudio Pro</b> for Windows (<code>.exe</code>).</li>
+                        <li>Run the installer from your <b>Downloads</b> folder and accept any driver prompts during setup.</li>
+                    </ul>
+                </li>
+                <li><b>macOS (Apple Silicon M1/M2/M3/M4):</b>
+                    <ul>
+                        <li>Open the <b>App Store</b> on your Mac and search for <b>Dobot Studio</b>, or open <a href="https://apps.apple.com/us/app/dobot-studio/id6740601641" style="color: #38bdf8;">Dobot Studio on the App Store</a>.</li>
+                        <li>Install the <b>iPad version of Dobot Studio</b>.</li>
+                    </ul>
+                </li>
+            </ul>
+
+            <p style="font-size: 17px; color: #ffffff; margin-top: 18px;"><b>Basler pylon Viewer (Needed for camera drivers and testing)</b></p>
+            <ul>
+                <li>Go to <a href="https://baslerweb.com" style="color: #38bdf8;">baslerweb.com</a> and search for <b>pylon camera software suite</b>, or open <a href="https://www.baslerweb.com/en/search/?q=pylon+camera+software+suite&page=1&type=software" style="color: #38bdf8;">Basler Software Downloads</a> </li>
+                <li><b>Windows:</b> Download the Windows installer (<code>.exe</code>), run it, and select the <b>Camera User</b> (or <b>Developer</b>) profile so the camera drivers are installed.</li>
+                <li><b>macOS:</b> Download the macOS disk image (<code>.dmg</code>), open it, and run the <code>.pkg</code> installer inside.</li>
+            </ul>
+
+            <hr style="border: 1px solid #1e3e62; margin: 22px 0;">
+
+            <p style="font-size: 19px; color: #38bdf8;"><b>Hardware &amp; Network Setup</b></p>
+            <ol>
+                <li>Turn on the Dobot controller and release the red <b>Emergency Stop</b> button.</li>
+                <li>Make sure the workspace is clear and the camera is firmly mounted.</li>
+                <li>Connect your computer to the same network as the robot (default IP: <code>192.168.5.1</code>).</li>
+                <li>Open <b>pylon Viewer</b> to check that the camera works and shows a live feed, then <b>close pylon Viewer</b> (only one program can access the camera at a time).</li>
+                <li>Open <b>Dobot Studio</b>, connect to the robot, and switch it to <b>TCP mode</b> before connecting here.</li>
+            </ol>
+        """)
+        must_do_lbl.setWordWrap(True)
+        must_do_lbl.setTextFormat(Qt.RichText)
+        must_do_lbl.setOpenExternalLinks(True)
+        must_do_lbl.setStyleSheet("""
+            QLabel {
+                color: #fff3d6;
+                font-size: 16px;
+                background-color: transparent;
+            }
+        """)
+        must_do_layout.addWidget(must_do_lbl)
+        layout.addWidget(must_do_box)
+
+        # Guide sections
+        sections = [
+            ("Connection", """
+                <p>1. Open the <b>Home</b> tab and check that the robot's <b>IP address</b> and <b>Port</b> are correct.</p>
+                <p>2. Click <b>Connect and Enable</b>. The AI model loads automatically in the background.</p>
+                <p>3. Check the log at the bottom of the window until it says both the robot and model are ready.</p>
+            """),
+            ("Calibration", """
+                <p>1. Go to the <b>Run</b> tab and click <b>Home</b> to move the robot to its starting position.</p>
+                <p>2. Place the ArUco marker in view of the camera.</p>
+                <p>3. Click <b>Calibrate</b> and check the <i>Calibration</i> tab to confirm that the marker is inside the camera frame.</p>
+                <p>4. Jog the robot to the reference corners and click <b>Save C0</b> and <b>Save C1</b>.</p>
+            """),
+            ("Pick and Place", """
+                <p>• <b>Pick One:</b> Takes a photo, finds the object with the AI model, and runs one pick-and-place cycle. The result shows up under the <i>Segmentation</i> tab.</p>
+                <p>• <b>Pick All:</b> Keeps detecting and picking objects in the workspace until none are left. Results appear under the <i>Segmentation</i> tab.</p>
+                <p>• <b>Save Home:</b> Saves the robot's current position as the new Home position. <b>Important:</b> Saving a new Home position resets the calibration — you <b>must run the Calibration steps again</b> (<b>Calibrate</b>, <b>Save C0</b>, and <b>Save C1</b>) before picking.</p>
+                <p><i>Note: Control buttons are disabled while the robot is moving.</i></p>
+            """),
+            ("Configuration", """
+                <p>• Use the <b>Settings</b> tab to change pick offsets, robot speed, and camera/model settings.</p>
+                <p>• Click <b>Edit</b> on a section to unlock its fields, update the values, and click <b>Save</b> to write them to <code>config.ini</code>.</p>
+            """),
+        ]
+
+        # Build a group box card for each guide section
+        for heading, body_html in sections:
+            box = QGroupBox(heading)
+            box.setStyleSheet("""
+                QGroupBox {
+                    border: 1px solid #1e3e62;
+                    border-radius: 10px;
+                    margin-top: 16px;
+                    padding-top: 18px;
+                    font-size: 18px;
+                    font-weight: bold;
+                    color: #ffffff;
+                }
+                QGroupBox::title {
+                    subcontrol-origin: margin;
+                    left: 16px;
+                    padding: 0 8px;
+                    color: #8cc2ff;
+                }
+            """)
+            box_layout = QVBoxLayout(box)
+            box_layout.setContentsMargins(22, 22, 22, 22)
+
+            styled_html = """
+                <style>
+                    p { margin-top: 0px; margin-bottom: 14px; line-height: 1.65; }
+                </style>
+            """ + body_html
+
+            lbl = QLabel(styled_html)
+            lbl.setWordWrap(True)
+            lbl.setTextFormat(Qt.RichText)
+            lbl.setStyleSheet("""
+                QLabel {
+                    color: #e2ecf7;
+                    font-size: 16px;
+                    background-color: transparent;
+                }
+            """)
+            box_layout.addWidget(lbl)
+            layout.addWidget(box)
+
+        layout.addStretch(1)
+        scroll.setWidget(content)
+        return scroll
+
+
 
 
     def _build_connection_group(self):
@@ -465,69 +642,13 @@ class MainWindow(QMainWindow):
         self.result_image_label.setStyleSheet(self.theme.image_box)
         self.aruco_image_label.setStyleSheet(self.theme.image_box)
 
-        for w in self._settings_fields:
+        for _, _, w in self._settings_bindings:
             locked = w.isReadOnly() if isinstance(w, QLineEdit) else not w.isEnabled()
             w.setStyleSheet(self.theme.field_locked if locked else self.theme.field_edit)
 
         for line in self._category_dividers:
             line.setStyleSheet(self.theme.divider)
 
-    # def _build_robot_group(self):
-    #     box = QGroupBox("Robot")
-    #     row = QHBoxLayout(box)
-
-    #     enable_btn = QPushButton("Enable")
-    #     enable_btn.clicked.connect(lambda: self.run_robot(lambda: self.robot.enable()))
-
-    #     clear_btn = QPushButton("Clear Error")
-    #     clear_btn.clicked.connect(lambda: self.run_robot(lambda: self.robot.clear_error()))
-
-    #     home_btn = QPushButton("Home")
-    #     home_btn.clicked.connect(self.go_home)
-
-    #     save_home_button = QPushButton("Save home")
-    #     save_home_button.clicked.connect(self.save_home)
-    #     #
-
-    #     save_c0_button = QPushButton("Save C0")
-    #     save_c0_button.clicked.connect(lambda: self.run_robot(lambda: save_reference_c0(self.robot)))
-
-    #     save_c1_button = QPushButton("Save C1")
-    #     save_c1_button.clicked.connect(lambda: self.run_robot(lambda: save_reference_c1(self.robot)))
-    #     #
-    #     calibrate_button = QPushButton("Calibrate")
-    #     calibrate_button.clicked.connect(self.calibrate)
-
-    #     pick_button = QPushButton("Pick one")
-    #     pick_button.clicked.connect(
-    #         lambda: self.run_robot(
-    #             lambda: run_pick(
-    #                 self.robot, 
-    #                 self.model, 
-    #                 self.marker_corners, 
-    #                 image_callback=lambda img: self.display_in_pyside(img, None, self.result_image_label)
-    #             )
-    #         )
-    #     )
-
-    #     load_model_button = QPushButton("Load model")
-    #     load_model_button.clicked.connect(self.load_AI_model)
-
-    #     segmentation_button = QPushButton("Segmentation")
-    #     segmentation_button.clicked.connect(self.run_analysis)
-
-    #     estop_btn = QPushButton("EMERGENCY STOP")
-    #     estop_btn.setStyleSheet("background-color: #c62828; color: white; font-weight: bold; border-radius: 10px; padding:5px")
-    #     estop_btn.clicked.connect(self.emergency_stop)
-
-    #     for btn in (enable_btn, clear_btn, home_btn, save_home_button, save_c0_button, save_c1_button, calibrate_button, pick_button,
-    #                 segmentation_button, load_model_button):
-    #         row.addWidget(btn)
-    #     row.addStretch()
-    #     row.addWidget(estop_btn)
-    #     return box
-
-    # TESTING // Alexander
     def _build_tabs(self):
         """Build the Segmentation and Calibration tabs for the Run page."""
         tabs = QTabWidget()
@@ -606,7 +727,7 @@ class MainWindow(QMainWindow):
 
                 w.setStyleSheet(self.theme.field_locked)
                 w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-                self._settings_fields.append(w)
+                self._settings_bindings.append((section, key, w))
                 box.addWidget(w)
 
                 section_widgets.append((section, key, w))
@@ -620,20 +741,15 @@ class MainWindow(QMainWindow):
         btn.clicked.connect(lambda: self.toggle_edit(section_widgets, btn))
         layout.addLayout(cat_box)
 
-    def display_in_pyside(self, image_bgr, result_json=None, label_widget=None):
+    def display_in_pyside(self, image_bgr, label_widget=None):
         if QThread.currentThread() is not self.thread():
             img_copy = image_bgr.copy() if image_bgr is not None else None
-            self._display_image_requested.emit(img_copy, result_json, label_widget)
+            self._display_image_requested.emit(img_copy, label_widget)
             return
-        self._display_in_pyside_main(image_bgr, result_json, label_widget)
+        self._display_in_pyside_main(image_bgr, label_widget)
 
-    def _display_in_pyside_main(self, image_bgr, result_json=None, label_widget=None):
-        if result_json is not None:
-            processed_image, centroids = process_predictions(image_bgr, result_json)
-        else:
-            processed_image = image_bgr
-
-        image_rgb = cv2.cvtColor(processed_image, cv2.COLOR_BGR2RGB)
+    def _display_in_pyside_main(self, image_bgr, label_widget=None):
+        image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
         h, w, ch = image_rgb.shape
         bytes_per_line = ch * w
         
@@ -671,57 +787,20 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         self._rescale_image()
 
-    # def run_analysis(self, IMG_PATH=None):
-    #     img_path = IMG_PATH if isinstance(IMG_PATH, str) else ""
-
-    #     if getattr(self, "model", None) is None:
-    #         print("ERROR: Model not loaded yet!")
-    #         return
-
-    #     self.loading_dialog = QProgressDialog("Segmenting image...", "", 0, 0, self)
-    #     self.loading_dialog.setCancelButton(None)
-    #     self.loading_dialog.setWindowModality(Qt.WindowModal)
-    #     self.loading_dialog.show()
-
-    #     def task():
-    #         image_bgr = cv2.imread(img_path)
-    #         if image_bgr is None:
-    #             raise FileNotFoundError(f"Image not found: {img_path}")
-    #         return image_bgr, run_inference(self.model, img_path)
-
-    #     self.current_task = Task(task)
-    #     self.current_task.signals.finished.connect(lambda res: (
-    #         self.loading_dialog.close(),
-    #         self.tab_widget.setCurrentIndex(0),
-    #         self.display_in_pyside(res[0], res[1], self.result_image_label)
-    #     ))
-    #     self.current_task.signals.error.connect(lambda err: self.loading_dialog.close())
-    #     self.pool.start(self.current_task)
-
-    # def run_calibration(self, IMG_PATH=None):
-    #     img_path = IMG_PATH if isinstance(IMG_PATH, str) else ""
-    #     self.tab_widget.setCurrentIndex(1)
-
-    #     def task():
-    #         image_bgr = cv2.imread(img_path)
-    #         return calibrate_system(None, image_bgr)
-
-    #     self.current_task = Task(task)
-    #     self.current_task.signals.finished.connect(lambda res: (
-    #         setattr(self, "mm_per_pixel", res[0]),
-    #         setattr(self, "c0_px", res[1]),
-    #         setattr(self, "marker_corners", res[2]),
-    #         self.display_in_pyside(res[3], None, self.aruco_image_label)
-    #     ))
-    #     self.pool.start(self.current_task)
-
-
-
     def toggle_edit(self, section_widgets, btn):
         first = section_widgets[0][2]
         locked = first.isReadOnly() if isinstance(first, QLineEdit) else not first.isEnabled()
 
+        reload_model = False
         for section, key, w in section_widgets:
+            if locked: # Extra kontroll, kan nog tas bort
+                fresh = get_str(section, key, fallback="")
+                if isinstance(w, QLineEdit):
+                    w.setText(fresh)
+                else:
+                    w.setCurrentText(fresh)
+
+
             if isinstance(w, QLineEdit):
                 w.setReadOnly(not locked)
                 val = w.text()
@@ -732,14 +811,29 @@ class MainWindow(QMainWindow):
             w.setStyleSheet(self.theme.field_edit if locked else self.theme.field_locked)
 
             if not locked:
+                if section == "Model" and key in ("USE_LOCAL_MODEL", "LOCAL_WEIGHTS", 
+                                                  "ROBOFLOW_API_KEY", "ROBOFLOW_PROJECT",
+                                                  "ROBOFLOW_MODEL_VERSION"):
+                    if get_str(section, key, fallback="") != val:
+                        reload_model = True
+                    
                 set_value(section, key, val)
+                if section == "Robot Connection" and key == "ROBOT_SPEED" and self.robot is not None:
+                    try:
+                        speed = int(val)
+                        self.run_robot(lambda s=speed: self.robot.set_speed(s))
+                    except ValueError:
+                        print("ERROR: ROBOT_SPEED must be a number (1-100)", file=sys.stderr)
+
+        if not locked and reload_model and self.model is not None:
+            print("Model settings changed - reloading AI model...")
+            self.load_AI_model()
 
         if locked:
             first.setFocus()
             btn.setText("Save")
         else:
             btn.setText("Edit")
-
 
     def on_connect(self):
         try:
@@ -766,6 +860,12 @@ class MainWindow(QMainWindow):
     def go_home(self):
         self.run_robot(lambda: move_to_home(self.robot))
 
+    def pack(self):
+        self.run_robot(lambda: pack_mode(self.robot))
+
+    def unpack(self):
+        self.run_robot(lambda: unpack_mode(self.robot))
+
     def save_home(self):
         def task():
             if save_current_orientation_as_home(self.robot):
@@ -776,12 +876,11 @@ class MainWindow(QMainWindow):
     def calibrate(self):
         self.tab_widget.setCurrentIndex(1)
         def task():
-            mm_per_pixel, c0_px, marker_corners, disp = calibrate_system(self.robot)
+            mm_per_pixel, _, marker_corners, disp = calibrate_system(self.robot)
             if mm_per_pixel is not None and marker_corners is not None:
-                self.display_in_pyside(disp, None, self.aruco_image_label)
-                self.mm_per_pixel = mm_per_pixel
+                self.display_in_pyside(disp, self.aruco_image_label)
                 self.marker_corners = marker_corners
-        self.pool.start(Task(task)) # fixa tillbaka till self.run_robot(task)
+        self.run_robot(task)
 
     def load_AI_model(self):
         def task():
@@ -791,20 +890,34 @@ class MainWindow(QMainWindow):
                 print("Model load successfully!")
         self.pool.start(Task(task))
 
-    def emergency_stop(self):
-        if self.robot is None:
-            print("EMERGENCY STOP: not connected.", file=sys.stderr)
-            return
-        print("EMERGENCY STOP")
-        threading.Thread(target=self.robot.disable, daemon=True).start()
-
     def run_robot(self, fn):
         """Queue a robot command on the worker thread."""
         if self.robot is None:
             print("Not connected. Press Connect first.", file=sys.stderr)
             return
-        self.pool.start(Task(fn))
 
+        for btn in self.run_buttons.values():
+            btn.setEnabled(False)
+
+        self._active_task = Task(fn)
+        self._active_task.signals.finished.connect(
+            lambda _: [btn.setEnabled(True) for btn in self.run_buttons.values()]
+        )
+        self._active_task.signals.error.connect(
+            lambda _: [btn.setEnabled(True) for btn in self.run_buttons.values()]
+        )
+        self.pool.start(self._active_task)
+
+    def refresh_settings(self):
+        for section, key, w in self._settings_bindings:
+            is_locked = w.isReadOnly() if isinstance(w, QLineEdit) else not w.isEnabled()
+            if not is_locked:
+                continue
+            fresh = get_str(section, key, fallback="")
+            if isinstance(w, QLineEdit):
+                w.setText(fresh)
+            else:
+                w.setCurrentText(fresh)
 
 def run():
     app = QApplication(sys.argv)

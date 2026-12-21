@@ -19,21 +19,6 @@ CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.i
 
 config = configparser.ConfigParser(allow_no_value=True)
 _config_lock = threading.Lock()
-_change_listeners = []
-
-
-def add_change_listener(listener):
-    """Register a callback ``listener(section, key, value)`` invoked after ``set_value``."""
-    with _config_lock:
-        if listener not in _change_listeners:
-            _change_listeners.append(listener)
-
-
-def remove_change_listener(listener):
-    """Unregister a previously registered config change callback."""
-    with _config_lock:
-        if listener in _change_listeners:
-            _change_listeners.remove(listener)
 
 
 def get_str(section, key, fallback=None):
@@ -130,12 +115,3 @@ def set_value(section, key, value):
 
         with open(CONFIG_PATH, "w", encoding="utf-8") as f:
             f.writelines(lines)
-
-        listeners = list(_change_listeners)
-
-    value_str = str(value)
-    for listener in listeners:
-        try:
-            listener(section, key, value_str)
-        except Exception:
-            pass

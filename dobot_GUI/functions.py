@@ -1,9 +1,6 @@
 from dobot_pick import DobotE6, pick_object
 from config_manager import get_int, get_float, set_value
-from vision import detect_aruco_and_calibrate, capture_single_frame, run_inference, process_predictions, compute_pick_targets, load_roboflow_model
-import cv2
-import time
-import os
+from vision import detect_aruco_and_calibrate, capture_single_frame, run_inference, process_predictions, compute_pick_targets
 
 def connect_robot(ip=None, port=None):
     """Connects to the robot and returns the object"""
@@ -39,12 +36,12 @@ def move_to_home(robot):
         return False
 
     try:
-        home_x = get_float("Robot Position", "HOME_X", 51.7394)
-        home_y = get_float("Robot Position", "HOME_Y", 100.0)
-        home_z = get_float("Robot Position", "HOME_Z", 308.6934)
-        rx = get_float("Robot Position", "HOME_RX", 180)
+        home_x = get_float("Robot Position", "HOME_X", -50.0)
+        home_y = get_float("Robot Position", "HOME_Y", -250.0)
+        home_z = get_float("Robot Position", "HOME_Z", 400.0)
+        rx = get_float("Robot Position", "HOME_RX", 180.0)
         ry = get_float("Robot Position", "HOME_RY", 0)
-        rz = get_float("Robot Position", "HOME_RZ", 0)
+        rz = get_float("Robot Position", "HOME_RZ", 90)
 
         print(f"Moving the robot to Home: ({home_x}, {home_y}, {home_z})")
         robot.move_to(home_x, home_y, home_z, rx=rx, ry=ry, rz=rz)
@@ -54,6 +51,65 @@ def move_to_home(robot):
     except Exception as e:
         print(f"Could not move to home: {e}")
         return False
+
+def pack_mode(robot):
+    """Packs the robot into a compact joint configuration."""
+    if robot is None:
+        print("ERROR: No robot connected")
+        return False
+
+    temp_speed = get_int("Robot Connection", "ROBOT_SPEED", 20)
+
+    try:
+        # Gå via Home först så armen inte slår i bordet eller klossar under joint-rörelsen
+        robot.move_to(-50, -250, 400, rx=180, ry=0, rz=90)
+
+        robot.set_speed(20)
+        cmd = f"MovJ(joint={{{-90:.4f},{0:.4f},{-140:.4f},{-40:.4f},{0:.4f},{0:.4f}}})"
+        print(f"  >> {cmd}")
+        resp = robot.send(cmd)
+        print(f"  << {resp}")
+
+        if robot.error_id(resp) != 0:
+            raise RuntimeError(f"Pack rejected: {resp}")
+
+        robot.wait_idle()
+        print("Robot packed.")
+        return True
+
+    except Exception as e:
+        print(f"Could not pack: {e}")
+        return False
+
+    finally:
+        try:
+            robot.set_speed(temp_speed)
+        except Exception:
+            pass
+
+def unpack_mode(robot):
+    """Unpacks the robot from pack position to a safe upright pose."""
+    if robot is None:
+        print("ERROR: No robot connected")
+        return False
+
+    temp_speed = get_int("Robot Connection", "ROBOT_SPEED", 20)
+
+    try:
+        robot.set_speed(20)
+        robot.move_to(-50, -250, 400, rx=180, ry=0, rz=90, user=0, tool=0)
+        print("Robot unpacked.")
+        return True
+
+    except Exception as e:
+        print(f"Could not unpack: {e}")
+        return False
+
+    finally:
+        try:
+            robot.set_speed(temp_speed)
+        except Exception:
+            pass
 
 def save_current_orientation_as_home(robot):
     """Reads current TCP pose from robot and saves in config.ini"""
@@ -151,35 +207,9 @@ def calibrate_system(robot=None, image=None):
 
     return mm_per_pixel, c0_px, marker_corners, disp
 
-def test_capture(robot=None):
-    """Takes a picture and saves it at test_capture.png"""
-
-    if robot is not None:
-        print("Moving robot to home-position")
-        success = move_to_home(robot)
-        if not success:
-            print("Could not reach home position, canceling calibration")
-            return None
-
-    try:
-        frame = capture_single_frame()
-        if frame is None:
-            print("Error: No picture could be taken")
-            return None
-
-        print(f"Image size: {frame.shape[1]} x {frame.shape[0]} px")
-
-        cv2.imwrite("test_capture.png", frame)
-        print("Picture saved as 'test_capture.png'")
-
-        return frame
-
-    except Exception as e:
-        print(f"Could not take picture: {e}")
-        return None
-
-def run_pick(robot, model, marker_corners, image_callback=None):
-    """Run the complete vision-to-pick pipeline."""
+def run_pick(robot, model, marker_corners, image_callback=None,
+             drop_offset_x=0, drop_offset_y=0, drop_offset_z=0):
+    """Run the complete vision-to-pick pipeline once."""
     print("=" * 60)
     print("FULL PIPELINE")
     print("=" * 60)
@@ -198,12 +228,11 @@ def run_pick(robot, model, marker_corners, image_callback=None):
     try:
         # Step 1: Move robot home before capturing image
         print("\n[1/5] Moving robot to Home...")
-        if robot is not None:
-            print("Moving robot to home-position")
-            success = move_to_home(robot)
-            if not success:
-                print("Could not reach home position! Canceling.")
-                return False        
+        print("Moving robot to home-position")
+        success = move_to_home(robot)
+        if not success:
+            print("Could not reach home position! Canceling.")
+            return False        
 
         # Step 2: Capture image
         print("\n[2/5] Capturing image...")
@@ -242,7 +271,9 @@ def run_pick(robot, model, marker_corners, image_callback=None):
 
         print(f"\n[5/5] Picking {best['class']} at ({tx:.1f}, {ty:.1f}, {tz_adj:.1f})...")
 
-        pick_object(robot, tx, ty, tz_adj, rx=rx, ry=ry, rz=rz)
+        pick_object(robot, tx, ty, tz_adj, rx=rx, ry=ry, rz=rz, 
+                    drop_offset_x=drop_offset_x, drop_offset_y=drop_offset_y,
+                    drop_offset_z=drop_offset_z)
         print("Pick successful!")
 
         move_to_home(robot)
@@ -252,6 +283,40 @@ def run_pick(robot, model, marker_corners, image_callback=None):
     except Exception as e:
         print(f"ERROR during pick sequence: {e}")
         return False
+
+    
+
+def run_pick_all(robot, model, marker_corners, image_callback=None):
+    """Counts the objects in first picture and runs run_pick() that many times"""
+    if robot is None:
+        print("ERROR: No robot connected")
+        return False
+    if model is None:
+        print("ERROR: No Roboflow-model is loaded")
+        return False
+    if marker_corners is None:
+        print("ERROR: System not calibrated yet.")
+        return False
+
+    
+    if not move_to_home(robot):
+        return False
+    frame = capture_single_frame()
+    if frame is None:
+        return False
+    result = run_inference(model, frame)
+    count = len(result.get("predictions", []))
+    
+
+    print(f"\n[Pick All] Found {count} object(s) to pick.")
+    for i in range(count):
+        print(f"\n Pick All: {i + 1}/{count}")
+        success = run_pick(robot, model, marker_corners, 
+                           image_callback=image_callback)
+        if not success:
+            break
+    return True
+
         
 
 if __name__ == "__main__":

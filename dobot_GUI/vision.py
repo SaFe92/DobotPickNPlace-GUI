@@ -79,9 +79,12 @@ def load_roboflow_model(api_key=None, project_name=None, version=None):
 
     rf = Roboflow(api_key=api_key)
     project = rf.workspace().project(project_name)
-    model = project.version(version).model
+    models = project.version(version).models()
+    if not models:
+        raise RuntimeError(f"No trained models found for {project_name} v{version}")
+    model = models[0]
 
-    print(f"Model loaded: {project_name} v{version}")
+    print(f"Model loaded: {project_name} v{version} ({model.model_id})")
     return model
 
 def _to_numpy(value):
@@ -403,9 +406,22 @@ def detect_aruco_and_calibrate(image=None, marker_size_mm=None, aruco_dict=None)
         cv2.putText(disp, 'Y', (int(ex + dx - 12), int(ey + dy + 12)), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (0, 255, 0), 3, cv2.LINE_AA)
 
 
-        # Mark the origin C0 (Yellow in BGR: (0, 255, 255))
-        cv2.circle(disp, origin, 16, (0, 255, 255), -1, lineType=cv2.LINE_AA)
+        def draw_outlined_text(text, pos, color, outline_px=5):
+            x, y = pos
+            for dx in (-outline_px, 0, outline_px):
+                for dy in (-outline_px, 0, outline_px):
+                    if dx != 0 or dy != 0:
+                        cv2.putText(disp, text, (x + dx, y + dy), cv2.FONT_HERSHEY_SIMPLEX, 5.0, (0, 0, 0), 2, cv2.LINE_AA)
+            cv2.putText(disp, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 5.0, color, 2, cv2.LINE_AA)
 
+        # Mark the origin C0 (Yellow in BGR: (0, 255, 255))
+        cv2.circle(disp, origin, 32, (0, 255, 255), -1, lineType=cv2.LINE_AA)
+        draw_outlined_text('C0', (origin[0] + 20, origin[1] - 35), (0, 255, 255))
+
+        # Mark C1 (Light blue in BGR: (255, 255, 0))
+        c1_pt = (int(c[1][0]), int(c[1][1]))
+        cv2.circle(disp, c1_pt, 32, (255, 255, 0), -1, lineType=cv2.LINE_AA)
+        draw_outlined_text('C1', (c1_pt[0] + 20, c1_pt[1] - 35), (255, 255, 0))
 
         return mm_per_pixel, c0_px, c, disp
 

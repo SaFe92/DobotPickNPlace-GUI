@@ -1,4 +1,4 @@
-﻿"""
+"""
 dobot_pick.py -- Dobot Magician E6 pick-and-place via TCP/IP (V4 API).
 
 Based on the official Dobot TCP-IP-Python-V4 API:
@@ -16,7 +16,7 @@ Students call pick_object() with coordinates from the vision pipeline.
  
 import socket
 import time
-from config_manager import get_float, get_str, get_int, get_bool
+from config_manager import get_float, get_str, get_int
 
 
 
@@ -127,11 +127,6 @@ class DobotE6:
         print(f"  EnableRobot -> {resp}")
         time.sleep(2)
 
-    def disable(self):
-        """Disable the robot arm."""
-        resp = self.send("DisableRobot()")
-        print(f"  DisableRobot -> {resp}")
-
     def clear_error(self):
         """Clear controller alarms."""
         resp = self.send("ClearError()")
@@ -155,10 +150,6 @@ class DobotE6:
             return int(resp.split("{")[1].split("}")[0])
         except (IndexError, ValueError):
             return -1
-
-    def get_pose(self) -> str:
-        """Return the raw GetPose() response string."""
-        return self.send("GetPose()")
 
     def wait_idle(self, timeout=30.0):
         """Block until the robot returns to mode 5 (idle) or timeout."""
@@ -240,7 +231,9 @@ class DobotE6:
 def pick_object(robot: DobotE6,
                 x: float, y: float, z: float = None,
                 rx: float = 0.0, ry: float = 0.0, rz: float = 0.0,
-                user: int = None, tool: int = None):
+                user: int = None, tool: int = None,
+                drop_offset_x: float = 0.0, drop_offset_y: float = 0.0,
+                drop_offset_z: float = 0.0):
     """Execute a full pick-and-place sequence.
 
     Steps:
@@ -261,9 +254,9 @@ def pick_object(robot: DobotE6,
         tool = get_int("Robot Connection", "TOOL_INDEX", 2)
 
     safe_z = get_float("Robot Position", "SAFE_Z", 100.0)
-    drop_x = get_float("Robot Position", "DROP_X", 200.0)
-    drop_y = get_float("Robot Position", "DROP_Y", -200.0)
-    drop_z = get_float("Robot Position", "DROP_Z", 50)
+    drop_x = get_float("Robot Position", "DROP_X", 200.0) + drop_offset_x
+    drop_y = get_float("Robot Position", "DROP_Y", -200.0) + drop_offset_y
+    drop_z = get_float("Robot Position", "DROP_Z", 50) + drop_offset_z
     drop_position = (drop_x, drop_y, drop_z)
 
     print(f"\n--- Pick: ({x:.1f}, {y:.1f}, {z:.1f})  user={user}  tool={tool} ---")
