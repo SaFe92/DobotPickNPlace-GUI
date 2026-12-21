@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (
 
 from config_manager import CONFIG_PATH, get_float, get_int, get_str, set_value
 from functions import ( connect_robot, move_to_home, save_current_orientation_as_home, 
-    save_reference_c0, save_reference_c1, calibrate_system, run_pick, run_pick_all)
+    save_reference_c0, save_reference_c1, calibrate_system, run_pick, run_pick_all,
+    pack_mode, unpack_mode)
 from vision import load_model
 from themes import get_theme
 
@@ -274,6 +275,8 @@ class MainWindow(QMainWindow):
 
         buttons = [
             ("Home", self.go_home),
+            ("Pack", self.pack),
+            ("Unpack", self.unpack),
             ("Save Home", self.confirm_save_home),
             ("Calibrate", self.calibrate),
             ("Save C0", self.confirm_save_c0),
@@ -856,6 +859,12 @@ class MainWindow(QMainWindow):
 
     def go_home(self):
         self.run_robot(lambda: move_to_home(self.robot))
+
+    def pack(self):
+        self.run_robot(lambda: pack_mode(self.robot))
+
+    def unpack(self):
+        self.run_robot(lambda: unpack_mode(self.robot))
 
     def save_home(self):
         def task():

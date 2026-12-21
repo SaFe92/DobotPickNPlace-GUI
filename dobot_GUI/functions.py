@@ -36,12 +36,12 @@ def move_to_home(robot):
         return False
 
     try:
-        home_x = get_float("Robot Position", "HOME_X", 51.7394)
-        home_y = get_float("Robot Position", "HOME_Y", 100.0)
-        home_z = get_float("Robot Position", "HOME_Z", 308.6934)
-        rx = get_float("Robot Position", "HOME_RX", 180)
+        home_x = get_float("Robot Position", "HOME_X", -50.0)
+        home_y = get_float("Robot Position", "HOME_Y", -250.0)
+        home_z = get_float("Robot Position", "HOME_Z", 400.0)
+        rx = get_float("Robot Position", "HOME_RX", 180.0)
         ry = get_float("Robot Position", "HOME_RY", 0)
-        rz = get_float("Robot Position", "HOME_RZ", 0)
+        rz = get_float("Robot Position", "HOME_RZ", 90)
 
         print(f"Moving the robot to Home: ({home_x}, {home_y}, {home_z})")
         robot.move_to(home_x, home_y, home_z, rx=rx, ry=ry, rz=rz)
@@ -51,6 +51,65 @@ def move_to_home(robot):
     except Exception as e:
         print(f"Could not move to home: {e}")
         return False
+
+def pack_mode(robot):
+    """Packs the robot into a compact joint configuration."""
+    if robot is None:
+        print("ERROR: No robot connected")
+        return False
+
+    temp_speed = get_int("Robot Connection", "ROBOT_SPEED", 20)
+
+    try:
+        # Gå via Home först så armen inte slår i bordet eller klossar under joint-rörelsen
+        robot.move_to(-50, -250, 400, rx=180, ry=0, rz=90)
+
+        robot.set_speed(20)
+        cmd = f"MovJ(joint={{{-90:.4f},{0:.4f},{-140:.4f},{-40:.4f},{0:.4f},{0:.4f}}})"
+        print(f"  >> {cmd}")
+        resp = robot.send(cmd)
+        print(f"  << {resp}")
+
+        if robot.error_id(resp) != 0:
+            raise RuntimeError(f"Pack rejected: {resp}")
+
+        robot.wait_idle()
+        print("Robot packed.")
+        return True
+
+    except Exception as e:
+        print(f"Could not pack: {e}")
+        return False
+
+    finally:
+        try:
+            robot.set_speed(temp_speed)
+        except Exception:
+            pass
+
+def unpack_mode(robot):
+    """Unpacks the robot from pack position to a safe upright pose."""
+    if robot is None:
+        print("ERROR: No robot connected")
+        return False
+
+    temp_speed = get_int("Robot Connection", "ROBOT_SPEED", 20)
+
+    try:
+        robot.set_speed(20)
+        robot.move_to(-50, -250, 400, rx=180, ry=0, rz=90, user=0, tool=0)
+        print("Robot unpacked.")
+        return True
+
+    except Exception as e:
+        print(f"Could not unpack: {e}")
+        return False
+
+    finally:
+        try:
+            robot.set_speed(temp_speed)
+        except Exception:
+            pass
 
 def save_current_orientation_as_home(robot):
     """Reads current TCP pose from robot and saves in config.ini"""
@@ -253,8 +312,7 @@ def run_pick_all(robot, model, marker_corners, image_callback=None):
     for i in range(count):
         print(f"\n Pick All: {i + 1}/{count}")
         success = run_pick(robot, model, marker_corners, 
-                           image_callback=image_callback,
-                           drop_offset_x=-(i * 60.0))
+                           image_callback=image_callback)
         if not success:
             break
     return True
