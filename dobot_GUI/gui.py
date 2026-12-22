@@ -376,48 +376,48 @@ class MainWindow(QMainWindow):
 
         schema = {
             "Camera": [
-                {"key": "USE_WEBCAM", "options": ["0", "1"]},
-                {"key": "OUTPUT_DIR", "max_len": 100},
-                {"key": "PREVIEW_WIDTH", "max_len": 10},
-                {"key": "PREVIEW_HEIGHT", "max_len": 10},
+                {"key": "USE_WEBCAM", "options": ["0", "1"], "desc": "Camera source: 0 = Basler camera, 1 = standard webcam."},
+                {"key": "OUTPUT_DIR", "max_len": 100, "desc": "Folder where session logs are saved (relative to config.ini)."},
+                {"key": "PREVIEW_WIDTH", "max_len": 10, "type": "int", "min": 2, "desc": "Preview width in pixels (displayed at half size in Live Feed). Restart needed."},
+                {"key": "PREVIEW_HEIGHT", "max_len": 10, "type": "int", "min": 2, "desc": "Preview height in pixels (displayed at half size in Live Feed). Restart needed."},
             ],
             "Model": [
-                {"key": "USE_LOCAL_MODEL", "options": ["0", "1"],},
-                {"key": "LOCAL_WEIGHTS", "max_len": 100},
-                {"key": "ROBOFLOW_API_KEY", "max_len": 50},
-                {"key": "ROBOFLOW_PROJECT", "max_len": 50},
-                {"key": "ROBOFLOW_MODEL_VERSION", "max_len": 10},
-                {"key": "CONFIDENCE_THRESHOLD", "max_len": 10},
+                {"key": "USE_LOCAL_MODEL", "options": ["0", "1"], "desc": "AI mode: 1 = local YOLO weights file, 0 = Roboflow cloud API."},
+                {"key": "LOCAL_WEIGHTS", "max_len": 100, "desc": "Filename or path to the local YOLO .pt file (when USE_LOCAL_MODEL = 1)."},
+                {"key": "ROBOFLOW_API_KEY", "max_len": 50, "desc": "Roboflow API key (used when USE_LOCAL_MODEL = 0)."},
+                {"key": "ROBOFLOW_PROJECT", "max_len": 50, "desc": "Roboflow project name/slug (used when USE_LOCAL_MODEL = 0)."},
+                {"key": "ROBOFLOW_MODEL_VERSION", "max_len": 10, "type": "int", "min": 1, "desc": "Roboflow model version number (used when USE_LOCAL_MODEL = 0)."},
+                {"key": "CONFIDENCE_THRESHOLD", "max_len": 10, "type": "float", "min": 0.0, "max": 1.0, "desc": "Minimum AI confidence (0.0–1.0). Higher = fewer false detections."},
             ],
             "Calibration": [
-                {"key": "MARKER_SIZE_MM", "max_len": 15},
-                {"key": "ARUCO_DICT", "options": ["DICT_4X4_50", "DICT_5X5_50", "DICT_6X6_50", "DICT_ARUCO_ORIGINAL"]},
+                # {"key": "MARKER_SIZE_MM", "max_len": 15, "type": "float", "min": 0.1},
+                {"key": "ARUCO_DICT", "options": ["DICT_4X4_50", "DICT_5X5_50", "DICT_6X6_50", "DICT_ARUCO_ORIGINAL"], "desc": "ArUco marker dictionary used for calibration (must match printed marker)."},
             ],
             "Pick": [
-                {"key": "PICK_Z", "max_len": 15},
-                {"key": "SUCTION_DELAY", "max_len": 15},
-                {"key": "X_OFFSET", "max_len": 15},
-                {"key": "Y_OFFSET", "max_len": 15},
-                {"key": "Z_OFFSET", "max_len": 15},
-                {"key": "X1_REF", "max_len": 15},
-                {"key": "Y1_REF", "max_len": 15},
+                {"key": "PICK_Z", "max_len": 15, "type": "float", "desc": "Pick height in mm above Z_OFFSET where the suction cup grabs the object."},
+                {"key": "SUCTION_DELAY", "max_len": 15, "type": "float", "min": 0.0, "desc": "Wait time in seconds after turning suction ON or OFF."},
+                {"key": "X_OFFSET", "max_len": 15, "type": "float", "desc": "Robot X position (mm) of ArUco corner C0 (set by Save C0)."},
+                {"key": "Y_OFFSET", "max_len": 15, "type": "float", "desc": "Robot Y position (mm) of ArUco corner C0 (set by Save C0)."},
+                {"key": "Z_OFFSET", "max_len": 15, "type": "float", "desc": "Robot Z height (mm) at table surface reference (set by Save C0)."},
+                {"key": "X1_REF", "max_len": 15, "type": "float", "desc": "Robot X position (mm) of ArUco corner C1 (set by Save C1)."},
+                {"key": "Y1_REF", "max_len": 15, "type": "float", "desc": "Robot Y position (mm) of ArUco corner C1 (set by Save C1)."},
             ],
             "Robot Connection": [
-                {"key": "ROBOT_SPEED", "max_len": 10},
-                {"key": "USER_COORD_INDEX", "max_len": 10},
-                {"key": "TOOL_INDEX", "max_len": 10},
+                {"key": "ROBOT_SPEED", "max_len": 10, "type": "int", "min": 1, "max": 100, "desc": "Global robot speed percentage (1–100%)."},
+                # {"key": "USER_COORD_INDEX", "max_len": 10, "type": "int", "min": 0, "max": 9},
+                # {"key": "TOOL_INDEX", "max_len": 10, "type": "int", "min": 0, "max": 9},
             ],
             "Robot Position": [
-                {"key": "SAFE_Z", "max_len": 15},
-                {"key": "HOME_X", "max_len": 15},
-                {"key": "HOME_Y", "max_len": 15},
-                {"key": "HOME_Z", "max_len": 15},
-                {"key": "HOME_RX", "max_len": 15},
-                {"key": "HOME_RY", "max_len": 15},
-                {"key": "HOME_RZ", "max_len": 15},
-                {"key": "DROP_X", "max_len": 15},
-                {"key": "DROP_Y", "max_len": 15},
-                {"key": "DROP_Z", "max_len": 15},
+                {"key": "SAFE_Z", "max_len": 15, "type": "float", "desc": "Safe travel height in mm. Robot lifts here before moving sideways."},
+                {"key": "HOME_X", "max_len": 15, "type": "float", "desc": "Home X coordinate in mm (camera capture pose)."},
+                {"key": "HOME_Y", "max_len": 15, "type": "float", "desc": "Home Y coordinate in mm (camera capture pose)."},
+                {"key": "HOME_Z", "max_len": 15, "type": "float", "desc": "Home Z height in mm (camera capture pose)."},
+                {"key": "HOME_RX", "max_len": 15, "type": "float", "desc": "Home tool orientation Rx in degrees."},
+                {"key": "HOME_RY", "max_len": 15, "type": "float", "desc": "Home tool orientation Ry in degrees."},
+                {"key": "HOME_RZ", "max_len": 15, "type": "float", "desc": "Home tool orientation Rz in degrees."},
+                {"key": "DROP_X", "max_len": 15, "type": "float", "desc": "Drop zone X coordinate in mm where objects are released."},
+                {"key": "DROP_Y", "max_len": 15, "type": "float", "desc": "Drop zone Y coordinate in mm where objects are released."},
+                {"key": "DROP_Z", "max_len": 15, "type": "float", "desc": "Drop zone Z height in mm where objects are released."},
             ],
         }
 
@@ -712,7 +712,9 @@ class MainWindow(QMainWindow):
 
                 box = QVBoxLayout()
                 box.setSpacing(2)
-                box.addWidget(QLabel(key + ":"))
+                
+                lbl = QLabel(key + ":")
+                box.addWidget(lbl)
 
                 if "options" in f:
                     w = QComboBox()
@@ -725,12 +727,17 @@ class MainWindow(QMainWindow):
                     w.setText(val)
                     w.setReadOnly(True)
 
+                desc = f.get("desc", "")
+                if desc:
+                    lbl.setToolTip(desc)
+                    w.setToolTip(desc)
+
                 w.setStyleSheet(self.theme.field_locked)
                 w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
                 self._settings_bindings.append((section, key, w))
                 box.addWidget(w)
 
-                section_widgets.append((section, key, w))
+                section_widgets.append((section, key, w, f))
                 row_box.addLayout(box, stretch=1)
 
             for _ in range(cols - len(chunk)):
@@ -787,12 +794,48 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         self._rescale_image()
 
+    def _validate_field(self, key, val, spec):
+        """Return an error message if val is invalid for spec"""
+        val = val.strip()
+        if not val:
+            return f"{key} cannot be empty"
+
+        ftype = spec.get("type", "str")
+        if ftype == "int":
+            try:
+                num = int(val)
+            except ValueError:
+                return f"{key} must be a whole number (integer)."
+        elif ftype == "float":
+            try:
+                num = float(val)
+            except ValueError:
+                return f"{key} must be a number (use '.' for decimals)."
+        else:
+            return None
+
+        if "min" in spec and num < spec["min"]:
+            return f"{key} must be at least {spec['min']}."
+        if "max" in spec and num > spec["max"]:
+            return f"{key} must be at most {spec['max']}."
+        return None
+
+
     def toggle_edit(self, section_widgets, btn):
         first = section_widgets[0][2]
         locked = first.isReadOnly() if isinstance(first, QLineEdit) else not first.isEnabled()
+        if not locked:
+            for section, key, w, spec in section_widgets:
+                if isinstance(w, QLineEdit):
+                    err = self._validate_field(key, w.text(), spec)
+                    if err is not None:
+                        QMessageBox.warning(self, "Invalid Setting", err)
+                        w.setFocus()
+                        w.selectAll()
+                        return
 
         reload_model = False
-        for section, key, w in section_widgets:
+        for section, key, w, spec in section_widgets:
             if locked: # Extra kontroll, kan nog tas bort
                 fresh = get_str(section, key, fallback="")
                 if isinstance(w, QLineEdit):
@@ -803,7 +846,7 @@ class MainWindow(QMainWindow):
 
             if isinstance(w, QLineEdit):
                 w.setReadOnly(not locked)
-                val = w.text()
+                val = w.text().strip()
             else:
                 w.setEnabled(locked)
                 val = w.currentText()
@@ -819,11 +862,9 @@ class MainWindow(QMainWindow):
                     
                 set_value(section, key, val)
                 if section == "Robot Connection" and key == "ROBOT_SPEED" and self.robot is not None:
-                    try:
-                        speed = int(val)
-                        self.run_robot(lambda s=speed: self.robot.set_speed(s))
-                    except ValueError:
-                        print("ERROR: ROBOT_SPEED must be a number (1-100)", file=sys.stderr)
+                    speed = int(val)
+                    self.run_robot(lambda s=speed: self.robot.set_speed(s))
+                    
 
         if not locked and reload_model and self.model is not None:
             print("Model settings changed - reloading AI model...")

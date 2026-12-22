@@ -251,7 +251,7 @@ def pick_object(robot: DobotE6,
     if user is None:
         user = get_int("Robot Connection", "USER_COORD_INDEX", 0)
     if tool is None:
-        tool = get_int("Robot Connection", "TOOL_INDEX", 2)
+        tool = get_int("Robot Connection", "TOOL_INDEX", 0)
 
     safe_z = get_float("Robot Position", "SAFE_Z", 100.0)
     drop_x = get_float("Robot Position", "DROP_X", 200.0) + drop_offset_x

@@ -206,6 +206,13 @@ DEFAULT_THEME = Theme(
         border: 1px solid #4a90e2;
     }
 
+    QToolTip {
+        background-color: #162d4c;
+        color: #ffffff;
+        border: 1px solid #4a90e2;
+        padding: 4px 8px;
+    }
+
     /* Modern dark blue scrollbars */
     QScrollBar:vertical {
         background-color: #07111f;
@@ -424,6 +431,13 @@ HIGH_CONTRAST_THEME = Theme(
     QScrollArea, QScrollArea > QWidget > QWidget {
         background-color: #000000;
         border: none;
+    }
+
+    QToolTip {
+        background-color: #000000;
+        color: #ffffff;
+        border: 2px solid #66ccff;
+        padding: 4px 8px;
     }
 
     /* Dropdown list popup items */

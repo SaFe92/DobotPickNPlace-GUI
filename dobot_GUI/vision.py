@@ -375,8 +375,9 @@ def detect_aruco_and_calibrate(image=None, marker_size_mm=None, aruco_dict=None)
         c0_px = c[0]  # (x, y) in pixels
 
         print(f"Marker detected — ID: {ids[0]}")
-        print(f"Marker side: {side_px:.1f} px  |  Physical size: {marker_size_mm} mm")
-        print(f"Scale: {mm_per_pixel:.4f} mm/pixel")
+        print(f"Marker side: {side_px:.1f} px")
+        # print(f"Marker side: {side_px:.1f} px  |  Physical size: {marker_size_mm} mm")
+        # print(f"Scale: {mm_per_pixel:.4f} mm/pixel")
         print(f"Work object origin C0: pixel ({c0_px[0]:.1f}, {c0_px[1]:.1f})")
 
         # Draw detected marker outline and axes in BGR
