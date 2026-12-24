@@ -5,7 +5,7 @@ from datetime import datetime
 import numpy as np
 import cv2
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Qt, QSize, QThread
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Qt, QSize, QThread, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen, QTextCharFormat, QTextCursor, QImage, QPixmap, QActionGroup, QAction
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
@@ -131,6 +131,7 @@ class MainWindow(QMainWindow):
         self.theme = get_theme(False)
         self._settings_bindings = []
         self._category_dividers = []
+        self._guide_settings_sections = {}
 
         self.setWindowTitle("Dobot Pick-and-Place")
         self.showNormal()
@@ -208,7 +209,7 @@ class MainWindow(QMainWindow):
         self.add_tab(toolbar, action_group, home_icon, "Home", 0, selected=True)
         self.add_tab(toolbar, action_group, run_icon, "Run", 1)
         self.add_tab(toolbar, action_group, settings_icon, "Settings", 2)
-        self.add_tab(toolbar, action_group, guide_icon, "User guide", 3)
+        self.guide_action = self.add_tab(toolbar, action_group, guide_icon, "User guide", 3)
 
         for btn in self.findChildren(QPushButton):
             btn.setCursor(Qt.PointingHandCursor)
@@ -260,6 +261,7 @@ class MainWindow(QMainWindow):
         
         group.addAction(action)
         toolbar.addAction(action)
+        return action
 
     def _build_run_page(self):
         """Build the Run page with compact 5-column buttons on top and tabs below."""
@@ -431,6 +433,7 @@ class MainWindow(QMainWindow):
 
     def _build_user_guide_page(self):
         scroll = QScrollArea()
+        self.guide_scroll = scroll
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
 
@@ -593,6 +596,117 @@ class MainWindow(QMainWindow):
             box_layout.addWidget(lbl)
             layout.addWidget(box)
 
+        # Big unified Settings Reference box with jumpable subsections
+        settings_guide = [
+            ("Camera", """
+                <ul>
+                    <li><b>USE_WEBCAM:</b> Select camera source. <code>0</code> uses the industrial Basler camera via pylon (close pylon Viewer first). <code>1</code> uses a standard USB or laptop webcam via OpenCV.</li>
+                    <li><b>OUTPUT_DIR:</b> Folder path (relative to <code>config.ini</code>) where session log files are stored.</li>
+                    <li><b>PREVIEW_WIDTH / PREVIEW_HEIGHT:</b> Capture and preview size in pixels (minimum <code>2</code>). The Live Feed panel displays the stream at half this size. <i>Restart required after changing.</i></li>
+                </ul>
+            """),
+            ("Model", """
+                <ul>
+                    <li><b>USE_LOCAL_MODEL:</b> Choose AI backend. <code>1</code> runs the local YOLO <code>.pt</code> weights file directly on your computer (works offline). <code>0</code> uses the Roboflow cloud API (requires internet). Takes effect next time you press <b>Connect and Enable</b>.</li>
+                    <li><b>LOCAL_WEIGHTS:</b> Filename or path to the local YOLO <code>.pt</code> file used when <code>USE_LOCAL_MODEL = 1</code> (default: <code>weights.pt</code>).</li>
+                    <li><b>ROBOFLOW_API_KEY / ROBOFLOW_PROJECT / ROBOFLOW_MODEL_VERSION:</b> Credentials and version number for your Roboflow cloud model (only used when <code>USE_LOCAL_MODEL = 0</code>).</li>
+                    <li><b>CONFIDENCE_THRESHOLD:</b> Minimum AI confidence (<code>0.0</code>–<code>1.0</code>). Lower values detect more objects but may cause false detections; higher values are stricter.</li>
+                </ul>
+            """),
+            ("Calibration", """
+                <ul>
+                    <li><b>ARUCO_DICT:</b> The ArUco marker dictionary used during calibration (for example <code>DICT_5X5_50</code>). Must match the physical printed marker placed in the workspace.</li>
+                    <li><i>Note:</i> Pixel coordinates (<code>C0_PX_X/Y</code>, <code>C1_PX_X/Y</code>) are saved automatically in <code>config.ini</code> when you run <b>Calibrate</b>, and cleared if you save a new Home position.</li>
+                </ul>
+            """),
+            ("Pick", """
+                <ul>
+                    <li><b>PICK_Z:</b> Height offset in mm added to <code>Z_OFFSET</code> when picking (<code>PICK_Z + Z_OFFSET</code>). Adjusts how far down the suction cup moves to reach the top of an object.</li>
+                    <li><b>SUCTION_DELAY:</b> Wait time in seconds after switching the suction cup ON or OFF before the robot moves again.</li>
+                    <li><b>X_OFFSET / Y_OFFSET / Z_OFFSET:</b> Robot coordinates (mm) at ArUco corner <b>C0</b>. Updated automatically when you jog to C0 and press <b>Save C0</b>.</li>
+                    <li><b>X1_REF / Y1_REF:</b> Robot coordinates (mm) at ArUco corner <b>C1</b>. Updated automatically when you jog to C1 and press <b>Save C1</b>. Together with C0, these calculate scale and camera rotation.</li>
+                </ul>
+            """),
+            ("Robot Connection", """
+                <ul>
+                    <li><b>ROBOT_SPEED:</b> Global robot movement speed percentage (<code>1</code>–<code>100</code>%). Takes effect immediately on <b>Save</b> if the robot is connected, and is also applied when connecting.</li>
+                    <li><i>Note:</i> Robot IP address and Port are edited on the <b>Home</b> tab. User and Tool coordinate frames are fixed to index <code>0</code> to match the calibration math.</li>
+                </ul>
+            """),
+            ("Robot Position", """
+                <ul>
+                    <li><b>SAFE_Z:</b> Safe travel height in mm. The robot always lifts to <code>SAFE_Z</code> before moving sideways between pick and drop points to avoid collisions.</li>
+                    <li><b>HOME_X / Y / Z / RX / RY / RZ:</b> Camera capture and idle pose (mm and degrees). Updated automatically by <b>Save Home</b> (which also clears calibration so you must calibrate again).</li>
+                    <li><b>DROP_X / DROP_Y / DROP_Z:</b> Base robot coordinates (mm) where picked objects are moved and released.</li>
+                </ul>
+            """),
+        ]
+
+        ref_box = QGroupBox("Settings Reference")
+        ref_box.setStyleSheet("""
+            QGroupBox {
+                border: 1px solid #1e3e62;
+                border-radius: 10px;
+                margin-top: 16px;
+                padding-top: 18px;
+                font-size: 18px;
+                font-weight: bold;
+                color: #ffffff;
+            }
+            QGroupBox::title {
+                subcontrol-origin: margin;
+                left: 16px;
+                padding: 0 8px;
+                color: #8cc2ff;
+            }
+        """)
+        ref_layout = QVBoxLayout(ref_box)
+        ref_layout.setContentsMargins(22, 22, 22, 22)
+        ref_layout.setSpacing(14)
+
+        for idx, (sub_title, sub_html) in enumerate(settings_guide):
+            if idx > 0:
+                sep = QWidget()
+                sep.setFixedHeight(1)
+                sep.setStyleSheet(self.theme.divider)
+                self._category_dividers.append(sep)
+                ref_layout.addWidget(sep)
+
+            sub_widget = QWidget()
+            sub_widget.setStyleSheet("background-color: transparent;")
+            sub_layout = QVBoxLayout(sub_widget)
+            sub_layout.setContentsMargins(0, 4, 0, 4)
+            sub_layout.setSpacing(6)
+
+            sub_hdr = QLabel(sub_title)
+            sub_hdr.setStyleSheet("font-size: 18px; font-weight: bold; color: #38bdf8; background-color: transparent;")
+
+            styled_sub_html = """
+                <style>
+                    ul { margin-top: 4px; margin-bottom: 4px; }
+                    li { margin-bottom: 8px; line-height: 1.65; }
+                </style>
+            """ + sub_html
+
+            sub_lbl = QLabel(styled_sub_html)
+            sub_lbl.setWordWrap(True)
+            sub_lbl.setTextFormat(Qt.RichText)
+            sub_lbl.setStyleSheet("""
+                QLabel {
+                    color: #e2ecf7;
+                    font-size: 16px;
+                    background-color: transparent;
+                }
+            """)
+
+            sub_layout.addWidget(sub_hdr)
+            sub_layout.addWidget(sub_lbl)
+            ref_layout.addWidget(sub_widget)
+
+            self._guide_settings_sections[sub_title] = sub_widget
+
+        layout.addWidget(ref_box)    
+
         layout.addStretch(1)
         scroll.setWidget(content)
         return scroll
@@ -688,6 +802,12 @@ class MainWindow(QMainWindow):
         header.setStyleSheet("font-weight: bold; font-size: 18px; margin-top: 8px;")
         header_row.addWidget(header)
         header_row.addStretch(1)
+
+        help_btn = QPushButton("?")
+        help_btn.setFixedWidth(44)
+        help_btn.setToolTip(f"Open guide for {section} settings")
+        help_btn.clicked.connect(lambda checked=False, s=section: self.open_guide_section(s))
+        header_row.addWidget(help_btn)
 
         btn = QPushButton("Edit")
         btn.setFixedWidth(75)
@@ -959,6 +1079,20 @@ class MainWindow(QMainWindow):
                 w.setText(fresh)
             else:
                 w.setCurrentText(fresh)
+
+    def open_guide_section(self, section):
+        """Switch to User Guide and scroll the matching Settings subsection to the top."""
+        self.pages.setCurrentIndex(3)
+        if hasattr(self, "guide_action"):
+            self.guide_action.setChecked(True)
+
+        target = self._guide_settings_sections.get(section)
+        if target is not None and hasattr(self, "guide_scroll"):
+            def _scroll_to_target():
+                y = target.mapTo(self.guide_scroll.widget(), target.rect().topLeft()).y()
+                self.guide_scroll.verticalScrollBar().setValue(max(0, y - 16))
+
+            QTimer.singleShot(0, _scroll_to_target)
 
 def run():
     app = QApplication(sys.argv)
