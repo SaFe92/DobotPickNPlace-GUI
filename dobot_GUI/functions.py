@@ -10,16 +10,16 @@ def connect_robot(ip=None, port=None, progress_callback=None, raise_on_error=Fal
 
     robot = None
     try:
-        if ip is not None:
-            set_value("Robot Connection", "ROBOT_IP", ip)
-        if port is not None:
-            set_value("Robot Connection", "ROBOT_PORT", port)
-
         speed = get_int("Robot Connection", "ROBOT_SPEED", 20)
         robot = DobotE6(ip=ip, port=port)
 
         _report(10, f"Connecting to {ip or 'robot'}:{port or 29999}...")
         robot.connect()
+
+        if ip is not None:
+            set_value("Robot Connection", "ROBOT_IP", ip)
+        if port is not None:
+            set_value("Robot Connection", "ROBOT_PORT", port)
 
         _report(25, "Requesting TCP control...")
         robot.request_control()
@@ -42,6 +42,8 @@ def connect_robot(ip=None, port=None, progress_callback=None, raise_on_error=Fal
             print("Connection sequence failed.")
             if raise_on_error:
                 raise RuntimeError(f"ROBOT_MODE_ERROR:{mode}")
+            disconnect_robot(robot)
+            return None
 
         return robot
     except Exception as e:
@@ -100,10 +102,17 @@ def pack_mode(robot):
     temp_speed = get_int("Robot Connection", "ROBOT_SPEED", 20)
 
     try:
-        # Gå via Home först så armen inte slår i bordet eller klossar under joint-rörelsen
-        robot.move_to(-50, -250, 400, rx=180, ry=0, rz=90)
+        home_x = get_float("Robot Position", "HOME_X", -50.0)
+        home_y = get_float("Robot Position", "HOME_Y", -250.0)
+        home_z = get_float("Robot Position", "HOME_Z", 400.0)
+        rx = get_float("Robot Position", "HOME_RX", 180.0)
+        ry = get_float("Robot Position", "HOME_RY", 0.0)
+        rz = get_float("Robot Position", "HOME_RZ", 90.0)
 
         robot.set_speed(20)
+        # Gå via Home först så armen inte slår i bordet eller klossar under joint-rörelsen
+        robot.move_to(home_x, home_y, home_z, rx=rx, ry=ry, rz=rz)
+
         cmd = f"MovJ(joint={{{-90:.4f},{0:.4f},{-140:.4f},{-40:.4f},{0:.4f},{0:.4f}}})"
         print(f"  >> {cmd}")
         resp = robot.send(cmd)
@@ -135,8 +144,15 @@ def unpack_mode(robot):
     temp_speed = get_int("Robot Connection", "ROBOT_SPEED", 20)
 
     try:
+        home_x = get_float("Robot Position", "HOME_X", -50.0)
+        home_y = get_float("Robot Position", "HOME_Y", -250.0)
+        home_z = get_float("Robot Position", "HOME_Z", 400.0)
+        rx = get_float("Robot Position", "HOME_RX", 180.0)
+        ry = get_float("Robot Position", "HOME_RY", 0.0)
+        rz = get_float("Robot Position", "HOME_RZ", 90.0)
+
         robot.set_speed(20)
-        robot.move_to(-50, -250, 400, rx=180, ry=0, rz=90, user=0, tool=0)
+        robot.move_to(home_x, home_y, home_z, rx=rx, ry=ry, rz=rz, user=0, tool=0)
         print("Robot unpacked.")
         return True
 
@@ -152,8 +168,13 @@ def unpack_mode(robot):
 
 def save_current_orientation_as_home(robot):
     """Reads current TCP pose from robot and saves in config.ini"""
-    pose_resp = robot.send("GetPose()")
+    if robot is None:
+        print("ERROR: No robot connected")
+        return False
     try:
+        pose_resp = robot.send("GetPose()")
+        if robot.error_id(pose_resp) != 0:
+            raise RuntimeError(f"GetPose failed: {pose_resp}")
         inner = pose_resp.split("{")[1].split("}")[0]
         vals = [float(v.strip()) for v in inner.split(",")]
         x, y, z, rx, ry, rz = vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]
@@ -180,8 +201,13 @@ def save_current_orientation_as_home(robot):
 
 def save_reference_c0(robot):
     """Reads current TCP pose from robot and saves Aruco C0 in config.ini"""
-    pose_resp = robot.send("GetPose()")
+    if robot is None:
+        print("ERROR: No robot connected")
+        return False
     try:
+        pose_resp = robot.send("GetPose()")
+        if robot.error_id(pose_resp) != 0:
+            raise RuntimeError(f"GetPose failed: {pose_resp}")
         inner = pose_resp.split("{")[1].split("}")[0]
         vals = [float(v.strip()) for v in inner.split(",")]
         x, y, z = vals[0], vals[1], vals[2]
@@ -199,8 +225,13 @@ def save_reference_c0(robot):
 
 def save_reference_c1(robot):
     """Reads current TCP pose from robot and saves Aruco C1 in config.ini"""
-    pose_resp = robot.send("GetPose()")
+    if robot is None:
+        print("ERROR: No robot connected")
+        return False
     try:
+        pose_resp = robot.send("GetPose()")
+        if robot.error_id(pose_resp) != 0:
+            raise RuntimeError(f"GetPose failed: {pose_resp}")
         inner = pose_resp.split("{")[1].split("}")[0]
         vals = [float(v.strip()) for v in inner.split(",")]
         x, y = vals[0], vals[1]
@@ -226,24 +257,28 @@ def calibrate_system(robot=None, image=None):
             print("Could not reach home position, canceling calibration")
             return None, None, disp
 
-    print("Captures an image and looks for arucomarker")
-    c0_px, marker_corners, disp = detect_aruco_and_calibrate(image=image)
-    if marker_corners is None:
-        print("Calibration failed: No marker was found")
+    try:
+        print("Captures an image and looks for arucomarker")
+        c0_px, marker_corners, disp = detect_aruco_and_calibrate(image=image)
+        if marker_corners is None:
+            print("Calibration failed: No marker was found")
+            return None, None, disp
+
+        # Save C0 and C1 i pixels so the calibration remains after restart of GUI
+        c0_px = marker_corners[0]
+        c1_px = marker_corners[1]
+        set_value("Calibration", "C0_PX_X", f"{c0_px[0]:.2f}")
+        set_value("Calibration", "C0_PX_Y", f"{c0_px[1]:.2f}")
+        set_value("Calibration", "C1_PX_X", f"{c1_px[0]:.2f}")
+        set_value("Calibration", "C1_PX_Y", f"{c1_px[1]:.2f}")
+
+        print("Calibration success.")
+        print(f"C0 = {marker_corners[0]}")
+
+        return c0_px, marker_corners, disp
+    except Exception as e:
+        print(f"Calibration failed: {e}")
         return None, None, disp
-
-    # Save C0 and C1 i pixels so the calibration remains after restart of GUI
-    c0_px = marker_corners[0]
-    c1_px = marker_corners[1]
-    set_value("Calibration", "C0_PX_X", f"{c0_px[0]:.2f}")
-    set_value("Calibration", "C0_PX_Y", f"{c0_px[1]:.2f}")
-    set_value("Calibration", "C1_PX_X", f"{c1_px[0]:.2f}")
-    set_value("Calibration", "C1_PX_Y", f"{c1_px[1]:.2f}")   
-
-    print("Calibration success.")
-    print(f"C0 = {marker_corners[0]}")
-
-    return c0_px, marker_corners, disp
 
 def run_pick(robot, model, marker_corners, image_callback=None,
              drop_offset_x=0, drop_offset_y=0, drop_offset_z=0):
@@ -303,9 +338,9 @@ def run_pick(robot, model, marker_corners, image_callback=None,
         tx, ty, tz = best['robot_target']
         tz_adj = tz + get_float("Pick", "Z_OFFSET", 0)
 
-        rx = get_float("Robot Position", "HOME_RX", 179.6461)
-        ry = get_float("Robot Position", "HOME_RY", 3.9245)
-        rz = get_float("Robot Position", "HOME_RZ", 89.1636)
+        rx = get_float("Robot Position", "HOME_RX", 180.0)
+        ry = get_float("Robot Position", "HOME_RY", 0.0)
+        rz = get_float("Robot Position", "HOME_RZ", 90.0)
 
         print(f"\n[5/5] Picking {best['class']} at ({tx:.1f}, {ty:.1f}, {tz_adj:.1f})...")
 
@@ -314,7 +349,9 @@ def run_pick(robot, model, marker_corners, image_callback=None,
                     drop_offset_z=drop_offset_z)
         print("Pick successful!")
 
-        move_to_home(robot)
+        if not move_to_home(robot):
+            print("WARNING: Could not return to home position after pick.")
+            return False
         print("Done.")
         return True
     
@@ -336,48 +373,31 @@ def run_pick_all(robot, model, marker_corners, image_callback=None):
         print("ERROR: System not calibrated yet.")
         return False
 
-    
-    if not move_to_home(robot):
+    try:
+        if not move_to_home(robot):
+            return False
+        frame = capture_single_frame()
+        if frame is None:
+            print("ERROR: Could not capture image for Pick All.")
+            return False
+        result = run_inference(model, frame)
+        count = len(result.get("predictions", []))
+    except Exception as e:
+        print(f"ERROR during Pick All initialization: {e}")
         return False
-    frame = capture_single_frame()
-    if frame is None:
+
+    if count == 0:
+        print("No objects detected.")
         return False
-    result = run_inference(model, frame)
-    count = len(result.get("predictions", []))
-    
 
     print(f"\n[Pick All] Found {count} object(s) to pick.")
+    all_succeeded = True
     for i in range(count):
         print(f"\n Pick All: {i + 1}/{count}")
-        success = run_pick(robot, model, marker_corners, 
+        success = run_pick(robot, model, marker_corners,
                            image_callback=image_callback)
         if not success:
+            all_succeeded = False
             break
-    return True
-
-        
-
-if __name__ == "__main__":
-    robot = connect_robot("192.168.201.1", 29999)
-    #save_current_orientation_as_home(robot)
-
-    # model = load_roboflow_model()
-
-    # if robot and model:
-    #     _, marker_corners, _ = calibrate_system(robot)
-
-    #     if marker_corners is not None:
-    #         for i in range(3):
-    #             run_pick(robot, model, marker_corners)
-
-    robot.disconnect()
-
-    # if robot:
-    #     move_to_home(robot)
-    #     robot.move_to(0, 0, 20, 176.0745, -0.3427, -0.6613)
-    #     robot.suction_on()
-    #     time.sleep(3)
-    #     robot.suction_off()
-    #     move_to_home(robot)
-    #     robot.disconnect()
+    return all_succeeded
 

@@ -1,7 +1,6 @@
 from config_manager import get_float, get_bool, get_int, get_str
 import contextlib
 import cv2
-from roboflow import Roboflow
 import numpy as np
 import os
 import tempfile
@@ -22,7 +21,7 @@ def clear_frame_provider(provider):
     """Unregister the active frame provider if it matches ``provider``."""
     global _frame_provider
     with _frame_provider_lock:
-        if _frame_provider is provider:
+        if _frame_provider == provider:
             _frame_provider = None
 
 
@@ -41,35 +40,56 @@ def capture_single_frame(use_webcam=None):
 
     if use_webcam:
         cap = cv2.VideoCapture(0)
-        if not cap.isOpened():
-            raise RuntimeError("Cannot open webcam")
-        ret, frame = cap.read()
-        cap.release()
-        if not ret:
-            raise RuntimeError("Failed to read from webcam")
-        return frame
+        try:
+            if not cap.isOpened():
+                raise RuntimeError("Cannot open webcam")
+            ret, frame = cap.read()
+            if not ret:
+                raise RuntimeError("Failed to read from webcam")
+            return frame
+        finally:
+            cap.release()
     else:
         from pypylon import pylon
         tl_factory = pylon.TlFactory.GetInstance()
         devices = tl_factory.EnumerateDevices()
         if len(devices) == 0:
             raise RuntimeError("No Basler camera found")
-        camera = pylon.InstantCamera(tl_factory.CreateDevice(devices[0]))
-        camera.Open()
-        camera.StartGrabbing(pylon.GrabStrategy_LatestImageOnly)
-        converter = pylon.ImageFormatConverter()
-        converter.OutputPixelFormat = pylon.PixelType_BGR8packed
-        grab_result = camera.RetrieveResult(5000, pylon.TimeoutHandling_ThrowException)
-        image = converter.Convert(grab_result)
-        frame = image.GetArray()
-        grab_result.Release()
-        camera.StopGrabbing()
-        camera.Close()
-        return frame
+        camera = None
+        grab_result = None
+        try:
+            camera = pylon.InstantCamera(tl_factory.CreateDevice(devices[0]))
+            camera.Open()
+            camera.StartGrabbing(pylon.GrabStrategy_LatestImageOnly)
+            converter = pylon.ImageFormatConverter()
+            converter.OutputPixelFormat = pylon.PixelType_BGR8packed
+            grab_result = camera.RetrieveResult(5000, pylon.TimeoutHandling_ThrowException)
+            image = converter.Convert(grab_result)
+            frame = image.GetArray().copy()
+            return frame
+        finally:
+            if grab_result is not None:
+                try:
+                    grab_result.Release()
+                except Exception:
+                    pass
+            if camera is not None:
+                try:
+                    if camera.IsGrabbing():
+                        camera.StopGrabbing()
+                except Exception:
+                    pass
+                try:
+                    if camera.IsOpen():
+                        camera.Close()
+                except Exception:
+                    pass
 
 
 def load_roboflow_model(api_key=None, project_name=None, version=None):
     """Connect to Roboflow and load model"""
+    from roboflow import Roboflow
+
     if api_key is None:
         api_key = get_str("Model", "ROBOFLOW_API_KEY")
     if project_name is None:
@@ -257,7 +277,7 @@ def process_predictions(image_bgr, result_json):
         color = TAB10_BGR[i % 10]
 
         raw_pts = det.get('points')
-        if raw_pts is not None:
+        if raw_pts is not None and len(raw_pts) >= 3:
             if isinstance(raw_pts, np.ndarray):
                 pts = raw_pts.astype(np.int32, copy=False)
             else:
@@ -323,7 +343,14 @@ def process_predictions(image_bgr, result_json):
             box_y1 = max(0, cy_int - text_h - baseline - pad * 2 - offset)
             box_y2 = box_y1 + text_h + baseline + pad * 2
 
-        roi = processed_image[box_y1:box_y2, box_x1:box_x2]
+        box_x1 = max(0, box_x1)
+        box_y1 = max(0, box_y1)
+        roi_x1 = min(w, box_x1)
+        roi_y1 = min(h, box_y1)
+        roi_x2 = max(0, min(w, box_x2))
+        roi_y2 = max(0, min(h, box_y2))
+
+        roi = processed_image[roi_y1:roi_y2, roi_x1:roi_x2]
         if roi.size > 0:
             bg = np.empty_like(roi)
             bg[:] = color
@@ -382,23 +409,27 @@ def detect_aruco_and_calibrate(image=None, aruco_dict=None):
 
         # X axis: C0 -> C1 direction (Red in BGR: (0, 0, 255))
         x_dir = c[1] - c[0]
-        x_dir = x_dir / np.linalg.norm(x_dir) * axis_len
-        x_end = (int(c[0][0] + x_dir[0]), int(c[0][1] + x_dir[1]))
-        cv2.arrowedLine(disp, origin, x_end, (0, 0, 255), 3, tipLength=0.035, line_type=cv2.LINE_AA)
-        dx, dy = x_dir / np.linalg.norm(x_dir) * 35
-        ex, ey = x_end
-        cv2.putText(disp, 'X', (int(ex + dx - 12), int(ey + dy + 12)), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (0, 0, 255), 3, cv2.LINE_AA)
-
-
+        x_norm = float(np.linalg.norm(x_dir))
+        if x_norm > 0:
+            x_unit = x_dir / x_norm
+            x_vec = x_unit * axis_len
+            x_end = (int(c[0][0] + x_vec[0]), int(c[0][1] + x_vec[1]))
+            cv2.arrowedLine(disp, origin, x_end, (0, 0, 255), 3, tipLength=0.035, line_type=cv2.LINE_AA)
+            dx, dy = x_unit * 35
+            ex, ey = x_end
+            cv2.putText(disp, 'X', (int(ex + dx - 12), int(ey + dy + 12)), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (0, 0, 255), 3, cv2.LINE_AA)
 
         # Y axis: C0 -> C3 direction (Lime in BGR: (0, 255, 0))
         y_dir = c[3] - c[0]
-        y_dir = y_dir / np.linalg.norm(y_dir) * axis_len
-        y_end = (int(c[0][0] + y_dir[0]), int(c[0][1] + y_dir[1]))
-        cv2.arrowedLine(disp, origin, y_end, (0, 255, 0), 3, tipLength=0.035, line_type=cv2.LINE_AA)
-        dx, dy = y_dir / np.linalg.norm(y_dir) * 35
-        ex, ey = y_end
-        cv2.putText(disp, 'Y', (int(ex + dx - 12), int(ey + dy + 12)), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (0, 255, 0), 3, cv2.LINE_AA)
+        y_norm = float(np.linalg.norm(y_dir))
+        if y_norm > 0:
+            y_unit = y_dir / y_norm
+            y_vec = y_unit * axis_len
+            y_end = (int(c[0][0] + y_vec[0]), int(c[0][1] + y_vec[1]))
+            cv2.arrowedLine(disp, origin, y_end, (0, 255, 0), 3, tipLength=0.035, line_type=cv2.LINE_AA)
+            dx, dy = y_unit * 35
+            ex, ey = y_end
+            cv2.putText(disp, 'Y', (int(ex + dx - 12), int(ey + dy + 12)), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (0, 255, 0), 3, cv2.LINE_AA)
 
 
         def draw_outlined_text(text, pos, color, outline_px=5):
@@ -449,8 +480,13 @@ def compute_pick_targets(centroids, marker_corners, pick_z=None):
         print("ERROR: C1-referens ej sparad eller identisk med C0. Joga till C1 och tryck 'Save C1'.")
         return []
 
+    px_norm = float(np.linalg.norm(v_px))
+    if px_norm < 1.0:
+        print("ERROR: Invalid pixel calibration (C0 and C1 are identical or too close). Run Calibrate again.")
+        return []
+
     # Skala (mm/pixel) – beräknad ur faktiska robotmätningar, mer exakt än markörstorleken
-    scale = np.linalg.norm(v_robot) / np.linalg.norm(v_px)
+    scale = np.linalg.norm(v_robot) / px_norm
    
     # Rotationsvinkel: hur mycket pixelvektorer ska roteras för att passa robotramen
     theta = np.arctan2(v_robot[1], v_robot[0]) - np.arctan2(v_px[1], v_px[0])

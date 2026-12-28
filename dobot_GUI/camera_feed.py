@@ -218,7 +218,7 @@ class CameraFeed(QThread):
 
                     res = camera.RetrieveResult(TIMEOUT_MS, pylon.TimeoutHandling_Return)
                     try:
-                        if res.GrabSucceeded():
+                        if res is not None and res.IsValid() and res.GrabSucceeded():
                             now = time.monotonic()
                             latest_frame_time = now
                             if active_auto_nodes:
@@ -254,7 +254,8 @@ class CameraFeed(QThread):
                             if now - latest_frame_time > TIMELIMIT_WITHOUT_FRAMES:
                                 raise RuntimeError("Camera timed out")
                     finally:
-                        res.Release()   # buffer needs to be released
+                        if res is not None:
+                            res.Release()   # buffer needs to be released
         except Exception as exc:
             msg = str(exc) if isinstance(exc, RuntimeError) and str(exc) == "pypylon is not installed" else f"Camera error: {exc}"
             with self._capture_cond:
@@ -265,12 +266,21 @@ class CameraFeed(QThread):
                 active_auto_nodes = []
                 self.auto_adjust_status.emit(False, self._generation)
             if cap is not None:
-                cap.release()
+                try:
+                    cap.release()
+                except Exception as exc:
+                    print(f"WARNING: Error releasing webcam: {exc}")
             if camera is not None:
-                if camera.IsGrabbing():
-                    camera.StopGrabbing()
-                if camera.IsOpen():
-                    camera.Close()
+                try:
+                    if camera.IsGrabbing():
+                        camera.StopGrabbing()
+                except Exception as exc:
+                    print(f"WARNING: Error stopping camera grabbing: {exc}")
+                try:
+                    if camera.IsOpen():
+                        camera.Close()
+                except Exception as exc:
+                    print(f"WARNING: Error closing camera: {exc}")
             clear_frame_provider(self.capture_frame)
             with self._capture_cond:
                 self._closed = True

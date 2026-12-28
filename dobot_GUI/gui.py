@@ -1,5 +1,5 @@
+import configparser
 import gc
-import os
 import socket
 import sys
 import threading
@@ -161,6 +161,7 @@ class ConnectDialog(QDialog):
         self._connecting = False
         self._closed = False
         self._signals = None
+        self._task = None
         self._cancel_event = threading.Event()
         self._delete_when_done = False
 
@@ -173,10 +174,10 @@ class ConnectDialog(QDialog):
         self.setMinimumWidth(540)
         self.setStyleSheet(main_window.theme.stylesheet)
 
-        hc = main_window.high_contrast
-        text_color = "#ffffff" if hc else "#e2ecf7"
-        border_color = "#66ccff" if hc else "#38bdf8"
-        bg_color = "#000000" if hc else "#10243e"
+        theme = main_window.theme
+        text_color = theme.guide_text_color
+        border_color = theme.guide_accent_color
+        bg_color = theme.guide_must_do_bg
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 18)
@@ -226,7 +227,11 @@ class ConnectDialog(QDialog):
         addr_row.setSpacing(10)
 
         self.ip_edit = QLineEdit(get_str("Robot Connection", "ROBOT_IP", "192.168.5.1"))
-        self.port_edit = QLineEdit(str(get_int("Robot Connection", "ROBOT_PORT", 29999)))
+        try:
+            saved_port = get_int("Robot Connection", "ROBOT_PORT", 29999)
+        except (ValueError, configparser.Error):
+            saved_port = 29999
+        self.port_edit = QLineEdit(str(saved_port))
         self.port_edit.setFixedWidth(80)
 
         addr_row.addWidget(QLabel("IP:"))
@@ -332,61 +337,79 @@ class ConnectDialog(QDialog):
         self._signals = signals
 
         def task():
+            def _safe_emit(sig, *args):
+                try:
+                    sig.emit(*args)
+                except RuntimeError:
+                    pass
+
             def on_progress(pct, text):
                 if not cancel_event.is_set():
-                    signals.progress.emit(pct, text)
+                    _safe_emit(signals.progress, pct, text)
 
             robot = None
+            stage = "robot"
             try:
-                robot = connect_robot(
-                    ip,
-                    port,
-                    progress_callback=on_progress,
-                    raise_on_error=True,
-                )
-            except Exception as exc:
-                if cancel_event.is_set():
-                    signals.cancelled.emit()
-                else:
-                    signals.failed.emit(format_connection_error(exc, ip, port, stage="robot"))
-                return
-
-            if cancel_event.is_set():
-                disconnect_robot_fn(robot)
-                signals.cancelled.emit()
-                return
-
-            if existing_model is not None:
-                model = existing_model
-                on_progress(95, "AI model already loaded...")
-            else:
-                on_progress(90, "Loading AI model...")
                 try:
-                    model = load_model()
+                    robot = connect_robot(
+                        ip,
+                        port,
+                        progress_callback=on_progress,
+                        raise_on_error=True,
+                    )
                 except Exception as exc:
-                    disconnect_robot_fn(robot)
                     if cancel_event.is_set():
-                        signals.cancelled.emit()
+                        _safe_emit(signals.cancelled)
                     else:
-                        signals.failed.emit(format_connection_error(exc, ip, port, stage="model"))
+                        _safe_emit(signals.failed, format_connection_error(exc, ip, port, stage="robot"))
                     return
+
+                if cancel_event.is_set():
+                    disconnect_robot_fn(robot)
+                    _safe_emit(signals.cancelled)
+                    return
+
+                if existing_model is not None:
+                    model = existing_model
+                    on_progress(95, "AI model already loaded...")
+                else:
+                    stage = "model"
+                    on_progress(90, "Loading AI model...")
+                    try:
+                        model = load_model()
+                    except Exception as exc:
+                        disconnect_robot_fn(robot)
+                        if cancel_event.is_set():
+                            _safe_emit(signals.cancelled)
+                        else:
+                            _safe_emit(signals.failed, format_connection_error(exc, ip, port, stage="model"))
+                        return
+                    if cancel_event.is_set():
+                        disconnect_robot_fn(robot)
+                        model = None
+                        _safe_emit(signals.cancelled)
+                        return
+                    if model is not None:
+                        print("Model load successfully!")
+
                 if cancel_event.is_set():
                     disconnect_robot_fn(robot)
                     model = None
-                    signals.cancelled.emit()
+                    _safe_emit(signals.cancelled)
                     return
-                if model is not None:
-                    print("Model load successfully!")
 
-            if cancel_event.is_set():
-                disconnect_robot_fn(robot)
-                model = None
-                signals.cancelled.emit()
-                return
+                _safe_emit(signals.succeeded, robot, model)
+            except Exception as exc:
+                if robot is not None:
+                    disconnect_robot_fn(robot)
+                if cancel_event.is_set():
+                    _safe_emit(signals.cancelled)
+                else:
+                    _safe_emit(signals.failed, format_connection_error(exc, ip, port, stage=stage))
 
-            signals.succeeded.emit(robot, model)
-
-        self._main_window.pool.start(Task(task))
+        runnable = Task(task)
+        self._task = runnable
+        self._main_window.pool.start(runnable)
 
     def _cleanup_signals(self):
         signals = self._signals
@@ -400,6 +423,7 @@ class ConnectDialog(QDialog):
             signals.deleteLater()
 
     def _finish_lifecycle(self):
+        self._task = None
         self._cleanup_signals()
         if self._delete_when_done:
             self._delete_when_done = False
@@ -518,17 +542,28 @@ class LogStream(QObject):
         self._lock = lock            # shared by both streams, so lines don't mix
         self._log_file = log_file
         self._buffer = ""
+        self.encoding = getattr(original_stream, "encoding", None) or "utf-8"
+
+    def isatty(self):
+        return False
+
+    def detach_log_file(self):
+        """Stop writing to the session log file before it is closed."""
+        with self._lock:
+            self._log_file = None
 
     def write(self, text):
         if not text:
-            return
-        self._original.write(text)
+            return 0
+        if self._original is not None:
+            self._original.write(text)
         with self._lock:
             self._buffer += text
             while "\n" in self._buffer:
                 line, self._buffer = self._buffer.split("\n", 1)
                 if line.strip():
                     self._emit_line(line)
+        return len(text)
 
     def _emit_line(self, line):
         stamp = datetime.now().strftime("%H:%M:%S")
@@ -542,13 +577,17 @@ class LogStream(QObject):
             try:
                 self._log_file.write(formatted + "\n")
                 self._log_file.flush()
-            except OSError:
-                pass  # a full disk shouldn't stop the GUI
+            except (OSError, ValueError):
+                pass  # a full disk or closed file shouldn't stop the GUI
 
-        self.line_written.emit(formatted, level)
+        try:
+            self.line_written.emit(formatted, level)
+        except RuntimeError:
+            pass
 
     def flush(self):
-        self._original.flush()
+        if self._original is not None:
+            self._original.flush()
 
 class TaskSignals(QObject):
     finished = Signal(object)
@@ -557,6 +596,7 @@ class Task(QRunnable):
 
     def __init__(self, fn):
         super().__init__()
+        self.setAutoDelete(False)
         self.fn = fn
         self.signals = TaskSignals()
 
@@ -564,10 +604,16 @@ class Task(QRunnable):
         fn = self.fn
         try:
             result = fn() if fn is not None else None
-            self.signals.finished.emit(result)
+            try:
+                self.signals.finished.emit(result)
+            except RuntimeError:
+                pass
         except Exception as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
-            self.signals.error.emit(str(exc))
+            try:
+                self.signals.error.emit(str(exc))
+            except RuntimeError:
+                pass
         finally:
             self.fn = None
 class MainWindow(QMainWindow):
@@ -582,6 +628,10 @@ class MainWindow(QMainWindow):
         self._settings_bindings = []
         self._category_dividers = []
         self._guide_settings_sections = {}
+        self._guide_card_boxes = []
+        self._guide_card_labels = []
+        self._guide_sub_headers = []
+        self._guide_sub_labels = []
 
         self.setWindowTitle("Dobot Pick-and-Place")
         self.showNormal()
@@ -599,6 +649,7 @@ class MainWindow(QMainWindow):
 
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(1000)
 
         self.tab_widget = self._build_tabs()
 
@@ -675,6 +726,7 @@ class MainWindow(QMainWindow):
 
         # 4. Create the toolbar (the top bar)
         toolbar = QToolBar("Main Menu", self)
+        self.toolbar = toolbar
         toolbar.setIconSize(QSize(32, 32))
         toolbar.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
         toolbar.setMovable(False)
@@ -705,13 +757,16 @@ class MainWindow(QMainWindow):
             print(f"Session log: {self.log_file.name}")
         print("Ready. Press Connect to connect to the robot.")
 
-        c0_x = get_float("Calibration", "C0_PX_X", 0.0)
-        c0_y = get_float("Calibration", "C0_PX_Y", 0.0)
-        c1_x = get_float("Calibration", "C1_PX_X", 0.0)
-        c1_y = get_float("Calibration", "C1_PX_Y", 0.0)
-        if c0_x != 0.0 or c0_y != 0.0 or c1_x != 0.0 or c1_y != 0.0:
-            self.marker_corners = np.array([[c0_x, c0_y], [c1_x, c1_y]], dtype=float)
-            print("Loaded saved calibration from config.ini.")
+        try:
+            c0_x = get_float("Calibration", "C0_PX_X", 0.0)
+            c0_y = get_float("Calibration", "C0_PX_Y", 0.0)
+            c1_x = get_float("Calibration", "C1_PX_X", 0.0)
+            c1_y = get_float("Calibration", "C1_PX_Y", 0.0)
+            if c0_x != 0.0 or c0_y != 0.0 or c1_x != 0.0 or c1_y != 0.0:
+                self.marker_corners = np.array([[c0_x, c0_y], [c1_x, c1_y]], dtype=float)
+                print("Loaded saved calibration from config.ini.")
+        except (ValueError, configparser.Error) as exc:
+            print(f"WARNING: Could not load saved calibration from config.ini: {exc}")
 
     def append_log(self, line, level):
         """Add one coloured line at the end of the log and scroll to it."""
@@ -729,6 +784,11 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._disconnecting = True
+        dialog = self._active_connect_dialog
+        if dialog is not None:
+            dialog._closed = True
+            dialog._cancel_event.set()
+            dialog._close_timer.stop()
         self.pool.waitForDone(5000)
         if self.robot is not None:
             robot = self.robot
@@ -736,6 +796,8 @@ class MainWindow(QMainWindow):
             disconnect_robot_fn(robot)
         self._release_model_memory()
         print("Session ended.")
+        self.out_stream.detach_log_file()
+        self.err_stream.detach_log_file()
         sys.stdout = self._orig_stdout
         sys.stderr = self._orig_stderr
         if self.log_file is not None:
@@ -936,81 +998,24 @@ class MainWindow(QMainWindow):
 
         # Page header
         title = QLabel("User Guide — Dobot Pick-and-Place")
-        title.setStyleSheet("font-size: 26px; font-weight: bold; color: #ffffff; margin-bottom: 4px;")
         subtitle = QLabel("How to install the required software, set up the hardware, and run the robot.")
-        subtitle.setStyleSheet("font-size: 16px; color: #8cc2ff; margin-bottom: 10px;")
+        self._guide_title = title
+        self._guide_subtitle = subtitle
 
         layout.addWidget(title)
         layout.addWidget(subtitle)
 
         # Highlighted mandatory first step banner
         must_do_box = QGroupBox("IMPORTANT — DO THIS FIRST")
-        must_do_box.setStyleSheet("""
-            QGroupBox {
-                background-color: #10243e;
-                border: 2px solid #38bdf8;
-                border-radius: 10px;
-                margin-top: 16px;
-                padding-top: 18px;
-                font-size: 18px;
-                font-weight: bold;
-            }
-            QGroupBox::title {
-                subcontrol-origin: margin;
-                left: 16px;
-                padding: 0 8px;
-                color: #38bdf8;
-            }
-        """)
+        self._guide_must_do_box = must_do_box
         must_do_layout = QVBoxLayout(must_do_box)
         must_do_layout.setContentsMargins(22, 22, 22, 22)
 
-        must_do_lbl = QLabel("""
-            <style>
-                p { margin-top: 0px; margin-bottom: 14px; line-height: 1.65; }
-                ul, ol { margin-top: 6px; margin-bottom: 16px; }
-                li { margin-bottom: 10px; line-height: 1.65; }
-            </style>
-
-            <p style="font-size: 19px; color: #38bdf8;"><b>Install Required Software</b></p>
-
-            <p style="font-size: 17px; color: #ffffff; margin-top: 18px;"><b>DobotStudio Pro (Needed to put the robot in TCP mode)</b></p>
-            <ul>
-                <li><b>Windows:</b>
-                    <ul>
-                        <li>Go to the <a href="https://portal.dobot-robots.com/home" style="color: #38bdf8;">Dobot Download Center</a>, select <b>Educational Products > Magician E6</b>, select <b>Software</b> under file types and download <b>DobotStudio Pro</b> for Windows (<code>.exe</code>).</li>
-                        <li>Run the installer from your <b>Downloads</b> folder and accept any driver prompts during setup.</li>
-                    </ul>
-                </li>
-                <li><b>macOS (Apple Silicon M1/M2/M3/M4):</b>
-                    <ul>
-                        <li>Open the <b>App Store</b> on your Mac and search for <b>Dobot Studio</b>, or open <a href="https://apps.apple.com/us/app/dobot-studio/id6740601641" style="color: #38bdf8;">Dobot Studio on the App Store</a>.</li>
-                        <li>Install the <b>iPad version of Dobot Studio</b>.</li>
-                    </ul>
-                </li>
-            </ul>
-
-            <p style="font-size: 17px; color: #ffffff; margin-top: 18px;"><b>Basler pylon Viewer (Needed for camera drivers and testing)</b></p>
-            <ul>
-                <li>Go to <a href="https://baslerweb.com" style="color: #38bdf8;">baslerweb.com</a> and search for <b>pylon camera software suite</b>, or open <a href="https://www.baslerweb.com/en/search/?q=pylon+camera+software+suite&page=1&type=software" style="color: #38bdf8;">Basler Software Downloads</a> </li>
-                <li><b>Windows:</b> Download the Windows installer (<code>.exe</code>), run it, and select the <b>Camera User</b> (or <b>Developer</b>) profile so the camera drivers are installed.</li>
-                <li><b>macOS:</b> Download the macOS disk image (<code>.dmg</code>), open it, and run the <code>.pkg</code> installer inside.</li>
-            </ul>
-
-            <hr style="border: 1px solid #1e3e62; margin: 22px 0;">
-
-            <p style="font-size: 19px; color: #38bdf8;"><b>Hardware &amp; Network Setup</b></p>
-        """ + HARDWARE_SETUP_STEPS_HTML)
+        must_do_lbl = QLabel()
         must_do_lbl.setWordWrap(True)
         must_do_lbl.setTextFormat(Qt.RichText)
         must_do_lbl.setOpenExternalLinks(True)
-        must_do_lbl.setStyleSheet("""
-            QLabel {
-                color: #fff3d6;
-                font-size: 16px;
-                background-color: transparent;
-            }
-        """)
+        self._guide_must_do_lbl = must_do_lbl
         must_do_layout.addWidget(must_do_lbl)
         layout.addWidget(must_do_box)
 
@@ -1042,23 +1047,6 @@ class MainWindow(QMainWindow):
         # Build a group box card for each guide section
         for heading, body_html in sections:
             box = QGroupBox(heading)
-            box.setStyleSheet("""
-                QGroupBox {
-                    border: 1px solid #1e3e62;
-                    border-radius: 10px;
-                    margin-top: 16px;
-                    padding-top: 18px;
-                    font-size: 18px;
-                    font-weight: bold;
-                    color: #ffffff;
-                }
-                QGroupBox::title {
-                    subcontrol-origin: margin;
-                    left: 16px;
-                    padding: 0 8px;
-                    color: #8cc2ff;
-                }
-            """)
             box_layout = QVBoxLayout(box)
             box_layout.setContentsMargins(22, 22, 22, 22)
 
@@ -1071,13 +1059,8 @@ class MainWindow(QMainWindow):
             lbl = QLabel(styled_html)
             lbl.setWordWrap(True)
             lbl.setTextFormat(Qt.RichText)
-            lbl.setStyleSheet("""
-                QLabel {
-                    color: #e2ecf7;
-                    font-size: 16px;
-                    background-color: transparent;
-                }
-            """)
+            self._guide_card_boxes.append(box)
+            self._guide_card_labels.append(lbl)
             box_layout.addWidget(lbl)
             layout.addWidget(box)
 
@@ -1093,7 +1076,7 @@ class MainWindow(QMainWindow):
             """),
             ("Model", """
                 <ul>
-                    <li><b>USE_LOCAL_MODEL:</b> Choose AI backend. <code>1</code> runs the local YOLO <code>.pt</code> weights file directly on your computer (works offline). <code>0</code> uses the Roboflow cloud API (requires internet). Takes effect next time you press <b>Connect and Enable</b>.</li>
+                    <li><b>USE_LOCAL_MODEL:</b> Choose AI backend. <code>1</code> runs the local YOLO <code>.pt</code> weights file directly on your computer (works offline). <code>0</code> uses the Roboflow cloud API (requires internet). Takes effect next time you press <b>Connect</b>.</li>
                     <li><b>LOCAL_WEIGHTS:</b> Filename or path to the local YOLO <code>.pt</code> file used when <code>USE_LOCAL_MODEL = 1</code> (default: <code>weights.pt</code>).</li>
                     <li><b>ROBOFLOW_API_KEY / ROBOFLOW_PROJECT / ROBOFLOW_MODEL_VERSION:</b> Credentials and version number for your Roboflow cloud model (only used when <code>USE_LOCAL_MODEL = 0</code>).</li>
                     <li><b>CONFIDENCE_THRESHOLD:</b> Minimum AI confidence (<code>0.0</code>–<code>1.0</code>). Lower values detect more objects but may cause false detections; higher values are stricter.</li>
@@ -1129,23 +1112,7 @@ class MainWindow(QMainWindow):
         ]
 
         ref_box = QGroupBox("Settings Reference")
-        ref_box.setStyleSheet("""
-            QGroupBox {
-                border: 1px solid #1e3e62;
-                border-radius: 10px;
-                margin-top: 16px;
-                padding-top: 18px;
-                font-size: 18px;
-                font-weight: bold;
-                color: #ffffff;
-            }
-            QGroupBox::title {
-                subcontrol-origin: margin;
-                left: 16px;
-                padding: 0 8px;
-                color: #8cc2ff;
-            }
-        """)
+        self._guide_card_boxes.append(ref_box)
         ref_layout = QVBoxLayout(ref_box)
         ref_layout.setContentsMargins(22, 22, 22, 22)
         ref_layout.setSpacing(14)
@@ -1165,7 +1132,7 @@ class MainWindow(QMainWindow):
             sub_layout.setSpacing(6)
 
             sub_hdr = QLabel(sub_title)
-            sub_hdr.setStyleSheet("font-size: 18px; font-weight: bold; color: #38bdf8; background-color: transparent;")
+            self._guide_sub_headers.append(sub_hdr)
 
             styled_sub_html = """
                 <style>
@@ -1177,13 +1144,7 @@ class MainWindow(QMainWindow):
             sub_lbl = QLabel(styled_sub_html)
             sub_lbl.setWordWrap(True)
             sub_lbl.setTextFormat(Qt.RichText)
-            sub_lbl.setStyleSheet("""
-                QLabel {
-                    color: #e2ecf7;
-                    font-size: 16px;
-                    background-color: transparent;
-                }
-            """)
+            self._guide_sub_labels.append(sub_lbl)
 
             sub_layout.addWidget(sub_hdr)
             sub_layout.addWidget(sub_lbl)
@@ -1191,11 +1152,119 @@ class MainWindow(QMainWindow):
 
             self._guide_settings_sections[sub_title] = sub_widget
 
-        layout.addWidget(ref_box)    
+        layout.addWidget(ref_box)
 
         layout.addStretch(1)
         scroll.setWidget(content)
+        self._apply_user_guide_theme()
         return scroll
+
+    def _apply_user_guide_theme(self):
+        """Apply active Theme palette colors to all User Guide widgets."""
+        if not hasattr(self, "_guide_must_do_box"):
+            return
+        t = self.theme
+        self._guide_title.setStyleSheet(
+            f"font-size: 26px; font-weight: bold; color: {t.guide_title_color}; margin-bottom: 4px;"
+        )
+        self._guide_subtitle.setStyleSheet(
+            f"font-size: 16px; color: {t.guide_subtitle_color}; margin-bottom: 10px;"
+        )
+        self._guide_must_do_box.setStyleSheet(f"""
+            QGroupBox {{
+                background-color: {t.guide_must_do_bg};
+                border: 2px solid {t.guide_accent_color};
+                border-radius: 10px;
+                margin-top: 16px;
+                padding-top: 18px;
+                font-size: 18px;
+                font-weight: bold;
+            }}
+            QGroupBox::title {{
+                subcontrol-origin: margin;
+                left: 16px;
+                padding: 0 8px;
+                color: {t.guide_accent_color};
+            }}
+        """)
+        self._guide_must_do_lbl.setText(f"""
+            <style>
+                p {{ margin-top: 0px; margin-bottom: 14px; line-height: 1.65; }}
+                ul, ol {{ margin-top: 6px; margin-bottom: 16px; }}
+                li {{ margin-bottom: 10px; line-height: 1.65; }}
+            </style>
+
+            <p style="font-size: 19px; color: {t.guide_accent_color};"><b>Install Required Software</b></p>
+
+            <p style="font-size: 17px; color: {t.guide_title_color}; margin-top: 18px;"><b>DobotStudio Pro (Needed to put the robot in TCP mode)</b></p>
+            <ul>
+                <li><b>Windows:</b>
+                    <ul>
+                        <li>Go to the <a href="https://portal.dobot-robots.com/home" style="color: {t.guide_accent_color};">Dobot Download Center</a>, select <b>Educational Products &gt; Magician E6</b>, select <b>Software</b> under file types and download <b>DobotStudio Pro</b> for Windows (<code>.exe</code>).</li>
+                        <li>Run the installer from your <b>Downloads</b> folder and accept any driver prompts during setup.</li>
+                    </ul>
+                </li>
+                <li><b>macOS (Apple Silicon M1/M2/M3/M4):</b>
+                    <ul>
+                        <li>Open the <b>App Store</b> on your Mac and search for <b>Dobot Studio</b>, or open <a href="https://apps.apple.com/us/app/dobot-studio/id6740601641" style="color: {t.guide_accent_color};">Dobot Studio on the App Store</a>.</li>
+                        <li>Install the <b>iPad version of Dobot Studio</b>.</li>
+                    </ul>
+                </li>
+            </ul>
+
+            <p style="font-size: 17px; color: {t.guide_title_color}; margin-top: 18px;"><b>Basler pylon Viewer (Needed for camera drivers and testing)</b></p>
+            <ul>
+                <li>Go to <a href="https://baslerweb.com" style="color: {t.guide_accent_color};">baslerweb.com</a> and search for <b>pylon camera software suite</b>, or open <a href="https://www.baslerweb.com/en/search/?q=pylon+camera+software+suite&amp;page=1&amp;type=software" style="color: {t.guide_accent_color};">Basler Software Downloads</a></li>
+                <li><b>Windows:</b> Download the Windows installer (<code>.exe</code>), run it, and select the <b>Camera User</b> (or <b>Developer</b>) profile so the camera drivers are installed.</li>
+                <li><b>macOS:</b> Download the macOS disk image (<code>.dmg</code>), open it, and run the <code>.pkg</code> installer inside.</li>
+            </ul>
+
+            <hr style="border: 1px solid {t.guide_hr_color}; margin: 22px 0;">
+
+            <p style="font-size: 19px; color: {t.guide_accent_color};"><b>Hardware &amp; Network Setup</b></p>
+        """ + HARDWARE_SETUP_STEPS_HTML)
+        self._guide_must_do_lbl.setStyleSheet(f"""
+            QLabel {{
+                color: {t.guide_must_do_text};
+                font-size: 16px;
+                background-color: transparent;
+            }}
+        """)
+        card_style = f"""
+            QGroupBox {{
+                border: 1px solid {t.guide_card_border};
+                border-radius: 10px;
+                margin-top: 16px;
+                padding-top: 18px;
+                font-size: 18px;
+                font-weight: bold;
+                color: {t.guide_title_color};
+            }}
+            QGroupBox::title {{
+                subcontrol-origin: margin;
+                left: 16px;
+                padding: 0 8px;
+                color: {t.guide_card_title_color};
+            }}
+        """
+        lbl_style = f"""
+            QLabel {{
+                color: {t.guide_text_color};
+                font-size: 16px;
+                background-color: transparent;
+            }}
+        """
+        sub_hdr_style = (
+            f"font-size: 18px; font-weight: bold; color: {t.guide_accent_color}; background-color: transparent;"
+        )
+        for box in self._guide_card_boxes:
+            box.setStyleSheet(card_style)
+        for lbl in self._guide_card_labels:
+            lbl.setStyleSheet(lbl_style)
+        for sub_hdr in self._guide_sub_headers:
+            sub_hdr.setStyleSheet(sub_hdr_style)
+        for sub_lbl in self._guide_sub_labels:
+            sub_lbl.setStyleSheet(lbl_style)
 
 
 
@@ -1284,6 +1353,8 @@ class MainWindow(QMainWindow):
         for line in self._category_dividers:
             line.setStyleSheet(self.theme.divider)
 
+        self._apply_user_guide_theme()
+
     def _build_tabs(self):
         """Build the Segmentation and Calibration tabs for the Run page."""
         tabs = QTabWidget()
@@ -1313,6 +1384,20 @@ class MainWindow(QMainWindow):
         tabs.addTab(seg_tab, "Segmentation")
         tabs.addTab(cal_tab, "Calibration")
         return tabs
+
+    @staticmethod
+    def _set_combo_value(combo, val):
+        items = [combo.itemText(i) for i in range(combo.count())]
+        normalized = val
+        if items[:2] == ["0", "1"] and len(items) == 2:
+            low = val.strip().lower()
+            if low in ("true", "yes", "on"):
+                normalized = "1"
+            elif low in ("false", "no", "off"):
+                normalized = "0"
+        if normalized and combo.findText(normalized) == -1:
+            combo.addItem(normalized)
+        combo.setCurrentText(normalized)
 
     def _add_category(self, layout, section, fields, cols=5):
         cat_box = QVBoxLayout()
@@ -1360,7 +1445,7 @@ class MainWindow(QMainWindow):
                 if "options" in f:
                     w = QComboBox()
                     w.addItems(f["options"])
-                    w.setCurrentText(val)
+                    self._set_combo_value(w, val)
                     w.setEnabled(False)
                 else:
                     w = QLineEdit()
@@ -1397,6 +1482,8 @@ class MainWindow(QMainWindow):
         self._display_in_pyside_main(image_bgr, label_widget)
 
     def _display_in_pyside_main(self, image_bgr, label_widget=None):
+        if image_bgr is None:
+            return
         image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
         h, w, ch = image_rgb.shape
         bytes_per_line = ch * w
@@ -1482,7 +1569,7 @@ class MainWindow(QMainWindow):
                 if isinstance(w, QLineEdit):
                     w.setText(fresh)
                 else:
-                    w.setCurrentText(fresh)
+                    self._set_combo_value(w, fresh)
 
 
             if isinstance(w, QLineEdit):
@@ -1504,7 +1591,14 @@ class MainWindow(QMainWindow):
                 set_value(section, key, val)
                 if section == "Robot Connection" and key == "ROBOT_SPEED" and self.robot is not None:
                     speed = int(val)
-                    self.run_robot(lambda s=speed: self.robot.set_speed(s))
+                    robot = self.robot
+                    def _on_speed_err(err):
+                        if self.pages.currentIndex() == 2:
+                            QMessageBox.warning(self, "Speed Update Failed", f"Could not update robot speed: {err}")
+                    self.run_robot(
+                        lambda r=robot, s=speed: r.set_speed(s) if r is not None else None,
+                        on_error=_on_speed_err,
+                    )
                     
 
         if not locked and reload_model and self.model is not None:
@@ -1517,12 +1611,16 @@ class MainWindow(QMainWindow):
         else:
             btn.setText("Edit")
 
-    def _start_tracked_task(self, fn, on_done=None):
+    def _start_tracked_task(self, fn, on_done=None, on_error=None):
         """Run a callable on the worker pool and clean up signal/task references afterward."""
         task = Task(fn)
         self._pending_tasks.add(task)
+        completed = [False]
 
-        def _handle_complete(_=None):
+        def _cleanup():
+            if completed[0]:
+                return
+            completed[0] = True
             self._pending_tasks.discard(task)
             for sig in (task.signals.finished, task.signals.error):
                 try:
@@ -1536,8 +1634,16 @@ class MainWindow(QMainWindow):
                 for btn in self.run_buttons.values():
                     btn.setEnabled(True)
 
-        task.signals.finished.connect(_handle_complete)
-        task.signals.error.connect(_handle_complete)
+        def _handle_finished(_=None):
+            _cleanup()
+
+        def _handle_error(err):
+            if on_error is not None:
+                on_error(err)
+            _cleanup()
+
+        task.signals.finished.connect(_handle_finished)
+        task.signals.error.connect(_handle_error)
         self.pool.start(task)
 
     def disconnect_robot(self):
@@ -1588,10 +1694,16 @@ class MainWindow(QMainWindow):
     def load_AI_model(self):
         if self._disconnecting:
             return
+        for btn in self.run_buttons.values():
+            btn.setEnabled(False)
         loaded = [None]
 
         def task():
             loaded[0] = load_model()
+
+        def on_error(err):
+            if self.pages.currentIndex() == 2:
+                QMessageBox.warning(self, "Model Reload Failed", f"Could not load AI model: {err}")
 
         def on_done():
             model = loaded[0]
@@ -1607,9 +1719,9 @@ class MainWindow(QMainWindow):
                 gc.collect()
                 print("Model load successfully!")
 
-        self._start_tracked_task(task, on_done=on_done)
+        self._start_tracked_task(task, on_done=on_done, on_error=on_error)
 
-    def run_robot(self, fn):
+    def run_robot(self, fn, on_error=None):
         """Queue a robot command on the worker thread."""
         if self._disconnecting or self.robot is None:
             print("Not connected. Press Connect first.", file=sys.stderr)
@@ -1618,7 +1730,7 @@ class MainWindow(QMainWindow):
         for btn in self.run_buttons.values():
             btn.setEnabled(False)
 
-        self._start_tracked_task(fn)
+        self._start_tracked_task(fn, on_error=on_error)
 
     def refresh_settings(self):
         for section, key, w in self._settings_bindings:
@@ -1629,7 +1741,7 @@ class MainWindow(QMainWindow):
             if isinstance(w, QLineEdit):
                 w.setText(fresh)
             else:
-                w.setCurrentText(fresh)
+                self._set_combo_value(w, fresh)
 
     def open_guide_section(self, section):
         """Switch to User Guide and scroll the matching Settings subsection to the top."""

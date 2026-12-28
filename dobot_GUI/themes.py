@@ -16,11 +16,29 @@ class Theme:
     error_color: str
     connected_bar: str
     disconnect_btn: str
+    guide_title_color: str
+    guide_subtitle_color: str
+    guide_text_color: str
+    guide_accent_color: str
+    guide_must_do_bg: str
+    guide_must_do_text: str
+    guide_card_border: str
+    guide_card_title_color: str
+    guide_hr_color: str
 
 
 DEFAULT_THEME = Theme(
     warning_color="#e6a200",
     error_color="#e05555",
+    guide_title_color="#ffffff",
+    guide_subtitle_color="#8cc2ff",
+    guide_text_color="#e2ecf7",
+    guide_accent_color="#38bdf8",
+    guide_must_do_bg="#10243e",
+    guide_must_do_text="#fff3d6",
+    guide_card_border="#1e3e62",
+    guide_card_title_color="#8cc2ff",
+    guide_hr_color="#1e3e62",
     connected_bar="""
     QLabel {
         background-color: #1b7f46;
@@ -272,6 +290,15 @@ DEFAULT_THEME = Theme(
 HIGH_CONTRAST_THEME = Theme(
     warning_color="#ffd600",
     error_color="#ff4d4d",
+    guide_title_color="#ffffff",
+    guide_subtitle_color="#66ccff",
+    guide_text_color="#ffffff",
+    guide_accent_color="#66ccff",
+    guide_must_do_bg="#000000",
+    guide_must_do_text="#ffffff",
+    guide_card_border="#ffffff",
+    guide_card_title_color="#66ccff",
+    guide_hr_color="#ffffff",
     connected_bar="""
     QLabel {
         background-color: #146c3a;

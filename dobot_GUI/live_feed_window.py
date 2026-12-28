@@ -1,9 +1,10 @@
+import configparser
 import sys
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QDockWidget, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
+    QDockWidget, QGridLayout, QHBoxLayout, QLabel, QPushButton, QStyle, QVBoxLayout, QWidget,
 )
 
 from camera_feed import CameraFeed
@@ -15,12 +16,21 @@ class LiveFeedWindow(MainWindow):
     def __init__(self):
         super().__init__()
         self.camera_feed = None
+        self._stopping_feeds = set()
         self.feed_generation = 0
         self._user_stopped = False
         dock = QDockWidget("Live feed", self)
         dock.setWidget(self._build_feed_widget())
         dock.visibilityChanged.connect(self._on_dock_visibility)
+        self.feed_dock = dock
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+
+        toggle_action = dock.toggleViewAction()
+        toggle_action.setText("Live Feed")
+        toggle_action.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon))
+        self.toolbar.addSeparator()
+        self.toolbar.addAction(toggle_action)
+
         self.apply_theme(self.high_contrast)
         QTimer.singleShot(0, self._auto_start_feed)
 
@@ -37,8 +47,16 @@ class LiveFeedWindow(MainWindow):
         row.addStretch()
         layout.addLayout(row)
 
-        preview_w = get_int("Camera", "PREVIEW_WIDTH", 640) // 2
-        preview_h = get_int("Camera", "PREVIEW_HEIGHT", 480) // 2
+        try:
+            raw_w = get_int("Camera", "PREVIEW_WIDTH", 640)
+        except (ValueError, configparser.Error):
+            raw_w = 640
+        try:
+            raw_h = get_int("Camera", "PREVIEW_HEIGHT", 480)
+        except (ValueError, configparser.Error):
+            raw_h = 480
+        preview_w = max(1, raw_w // 2)
+        preview_h = max(1, raw_h // 2)
 
         feed_row = QHBoxLayout()
 
@@ -98,27 +116,41 @@ class LiveFeedWindow(MainWindow):
         gen = self.feed_generation
         feed = CameraFeed(
             generation=gen,
-            parent=self,
+            parent=None,
             preview_size=(self.feed_label.width(), self.feed_label.height()),
         )
         feed.frame_ready.connect(self.show_frame)
         feed.auto_adjust_status.connect(self._on_auto_adjust_status)
         feed.failed.connect(lambda msg, g=gen: self._on_feed_failed(msg, g))
         feed.finished.connect(lambda f=feed: self._on_feed_finished(f))
+        feed.finished.connect(feed.deleteLater)
         self.camera_feed = feed
         self._set_adjusting(False)
         feed.start()
 
-    def stop_camera_feed(self):
+    def stop_camera_feed(self, timeout_ms=3000, detach_on_timeout=False):
         self.feed_generation += 1
         self.feed_label.clear()
         self.feed_label.setText("Camera is off")
 
-        if self.camera_feed is not None:
-            self.camera_feed.stop()
-            if not self.camera_feed.wait(2000):
-                print("ERROR: Camera feed thread did not stop within 2 seconds", file=sys.stderr)
+        feed = self.camera_feed
+        if feed is not None:
+            for sig in (feed.frame_ready, feed.auto_adjust_status, feed.failed):
+                try:
+                    sig.disconnect()
+                except RuntimeError:
+                    pass
+            feed.stop()
+            if not feed.wait(timeout_ms):
+                print(
+                    f"ERROR: Camera feed thread did not stop within {timeout_ms / 1000:.1f} seconds",
+                    file=sys.stderr,
+                )
                 self._set_adjusting(False)
+                if detach_on_timeout:
+                    self._stopping_feeds.add(feed)
+                    feed.finished.connect(lambda f=feed: self._stopping_feeds.discard(f))
+                    self.camera_feed = None
                 return False
             self.camera_feed = None
         self._set_adjusting(False)
@@ -177,5 +209,13 @@ class LiveFeedWindow(MainWindow):
             self.adjust_overlay.setStyleSheet(self.theme.overlay)
 
     def closeEvent(self, event):
-        self.stop_camera_feed()
+        self._disconnecting = True
+        dialog = self._active_connect_dialog
+        if dialog is not None:
+            dialog._closed = True
+            dialog._cancel_event.set()
+            dialog._close_timer.stop()
+        # Finish any in-flight robot/vision task before stopping the live feed
+        self.pool.waitForDone(5000)
+        self.stop_camera_feed(timeout_ms=5000, detach_on_timeout=True)
         super().closeEvent(event)

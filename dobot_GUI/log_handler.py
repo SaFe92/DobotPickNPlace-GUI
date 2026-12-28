@@ -10,6 +10,7 @@ Example:
     >>> log_file = open_session_log()
 """
 
+import configparser
 import os
 import sys
 from datetime import datetime
@@ -44,7 +45,11 @@ def _log_sort_key(path):
 def get_log_dir():
     """Return the normalized directory path where session logs are stored."""
     base_dir = os.path.dirname(os.path.abspath(CONFIG_PATH))
-    return os.path.normpath(os.path.join(base_dir, get_str("Camera", "OUTPUT_DIR", "./output")))
+    try:
+        output_dir = get_str("Camera", "OUTPUT_DIR", "./output")
+    except (configparser.Error, OSError):
+        output_dir = "./output"
+    return os.path.normpath(os.path.join(base_dir, output_dir))
 
 
 def cleanup_old_logs(log_dir, max_files=DEFAULT_MAX_LOG_FILES, keep_path=None):
@@ -116,7 +121,7 @@ def open_session_log(max_files=None):
     if max_files is None:
         try:
             limit = get_int("Camera", "MAX_LOG_FILES", DEFAULT_MAX_LOG_FILES)
-        except ValueError as exc:
+        except (ValueError, configparser.Error) as exc:
             print(
                 f"WARNING: Invalid MAX_LOG_FILES setting ({exc}); "
                 f"using default {DEFAULT_MAX_LOG_FILES}.",
