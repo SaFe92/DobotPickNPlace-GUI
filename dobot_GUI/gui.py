@@ -5,12 +5,13 @@ from datetime import datetime
 import numpy as np
 import cv2
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Qt, QSize, QThread, QTimer
-from PySide6.QtGui import QColor, QPainter, QPen, QTextCharFormat, QTextCursor, QImage, QPixmap, QActionGroup, QAction
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Qt, QSize, QThread, QTimer, QPoint
+from PySide6.QtGui import QColor, QPainter, QPen, QTextCharFormat, QTextCursor, QImage, QPixmap, QActionGroup, QAction, QIcon
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget, QTabWidget, QGridLayout, QComboBox,
-    QSizePolicy, QScrollArea, QStackedWidget, QToolBar, QStyle, QStyleOptionButton, QMessageBox
+    QSizePolicy, QScrollArea, QStackedWidget, QToolBar, QToolButton, QStyle, QStyleOptionButton, QMessageBox,
+    QSplitter
 )
 
 from config_manager import CONFIG_PATH, get_float, get_int, get_str, set_value
@@ -179,37 +180,50 @@ class MainWindow(QMainWindow):
             self.refresh_settings() if idx == 2 else None,
         ))
 
-        # Put pages (stretch=7) above the log (stretch=1) so log stays compact at the bottom
+        splitter = QSplitter(Qt.Orientation.Vertical, self)
+        splitter.addWidget(self.pages)
+        splitter.addWidget(self.log)
+        splitter.setHandleWidth(8)
+        splitter.setChildrenCollapsible(False)
+        splitter.setSizes([700, 140])
+        splitter.setStyleSheet("""
+            QSplitter::handle {
+                background-color: #2b4c7e;
+                border-radius: 3px;
+                margin: 2px 40px;
+            }
+            QSplitter::handle:hover {
+                background-color: #38bdf8;
+            }
+        """)
+
         central_container = QWidget(self)
         main_vbox = QVBoxLayout(central_container)
         main_vbox.setContentsMargins(10, 10, 10, 10)
-        main_vbox.setSpacing(8)
-        main_vbox.addWidget(self.pages, stretch=7)
-        main_vbox.addWidget(self.log, stretch=1)
-        self.log.setMaximumHeight(160)  # Keeps the log compact and not too tall
+        main_vbox.addWidget(splitter)
         self.setCentralWidget(central_container)
-
+        
         # 4. Create the toolbar (the top bar)
-        toolbar = QToolBar("Main Menu", self)
-        toolbar.setIconSize(QSize(32, 32))
-        toolbar.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
-        toolbar.setMovable(False)
-        self.addToolBar(Qt.TopToolBarArea, toolbar)
+        self.toolbar = QToolBar("Main Menu", self)
+        self.toolbar.setIconSize(QSize(32, 32))
+        self.toolbar.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        self.toolbar.setMovable(False)
+        self.addToolBar(Qt.TopToolBarArea, self.toolbar)
 
         # 5. Create ActionGroup and connect the icons
         action_group = QActionGroup(self)
         action_group.setExclusive(True)
 
-        home_icon = self.style().standardIcon(QStyle.SP_DirHomeIcon)
-        run_icon = self.style().standardIcon(QStyle.SP_MediaPlay)
-        settings_icon = self.style().standardIcon(QStyle.SP_FileDialogDetailedView)
-        guide_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_FileDialogContentsView)
+        home_icon = self.load_icon("house.svg")
+        run_icon = self.load_icon("play.svg")
+        settings_icon = self.load_icon("settings.svg")
+        guide_icon = self.load_icon("file-question-mark.svg")
 
         # Make sure the index matches the order in self.pages above
-        self.add_tab(toolbar, action_group, home_icon, "Home", 0, selected=True)
-        self.add_tab(toolbar, action_group, run_icon, "Run", 1)
-        self.add_tab(toolbar, action_group, settings_icon, "Settings", 2)
-        self.guide_action = self.add_tab(toolbar, action_group, guide_icon, "User guide", 3)
+        self.add_tab(self.toolbar, action_group, home_icon, "Home", 0, selected=True)
+        self.add_tab(self.toolbar, action_group, run_icon, "Run", 1)
+        self.add_tab(self.toolbar, action_group, settings_icon, "Settings", 2)
+        self.guide_action = self.add_tab(self.toolbar, action_group, guide_icon, "User guide", 3)
 
         for btn in self.findChildren(QPushButton):
             btn.setCursor(Qt.PointingHandCursor)
@@ -228,6 +242,11 @@ class MainWindow(QMainWindow):
         if c0_x != 0.0 or c0_y != 0.0 or c1_x != 0.0 or c1_y != 0.0:
             self.marker_corners = np.array([[c0_x, c0_y], [c1_x, c1_y]], dtype=float)
             print("Loaded saved calibration from config.ini.")
+
+    def load_icon(self, filename):
+        base_dir = os.path.dirname(os.path.abspath(CONFIG_PATH))
+        icon_path = os.path.join(base_dir, "icons", filename)
+        return QIcon(icon_path)
 
     def append_log(self, line, level):
         """Add one coloured line at the end of the log and scroll to it."""
@@ -260,7 +279,7 @@ class MainWindow(QMainWindow):
         action.triggered.connect(lambda checked=False, idx=page_index: self.pages.setCurrentIndex(idx))
         
         group.addAction(action)
-        toolbar.addAction(action)
+        self.toolbar.addAction(action)
         return action
 
     def _build_run_page(self):

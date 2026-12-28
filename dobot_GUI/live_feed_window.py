@@ -1,36 +1,75 @@
 import sys
+import os
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import Qt, QTimer, QSize
+from PySide6.QtGui import QAction, QPixmap
 from PySide6.QtWidgets import (
-    QDockWidget, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
+    QDockWidget, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+    QSizePolicy, QStyle, QVBoxLayout, QWidget,
 )
 
 from camera_feed import CameraFeed
-from config_manager import get_int
+from config_manager import get_int, CONFIG_PATH
 from gui import MainWindow
-
-
 class LiveFeedWindow(MainWindow):
     def __init__(self):
         super().__init__()
         self.camera_feed = None
         self.feed_generation = 0
         self._user_stopped = False
-        dock = QDockWidget("Live feed", self)
-        dock.setWidget(self._build_feed_widget())
-        dock.visibilityChanged.connect(self._on_dock_visibility)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+
+        self.feed_dock = QDockWidget("Live feed", self)
+        self.feed_dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
+        self.feed_dock.setWidget(self._build_feed_widget())
+        self.feed_dock.visibilityChanged.connect(self._on_dock_visibility)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.feed_dock)
+
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        spacer.setStyleSheet("background: transparent; border: none;")
+        self.toolbar.addWidget(spacer)
+
+        base_dir = os.path.dirname(os.path.abspath(CONFIG_PATH))
+        logo_path = os.path.join(base_dir, "icons", "uw_white.png")
+        logo_pixmap = QPixmap(logo_path)
+
+        if not logo_pixmap.isNull():
+            logo_pixmap = logo_pixmap.scaledToHeight(
+                56, Qt.TransformationMode.SmoothTransformation
+            )
+            logo_label = QLabel()
+            logo_label.setPixmap(logo_pixmap)
+            logo_label.setContentsMargins(0, 0, 60, 0)
+            logo_label.setStyleSheet("background: transparent;")
+            self.toolbar.addWidget(logo_label)
+
+        self.feed_btn = QPushButton("Close Live Feed")
+        self.feed_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.feed_btn.clicked.connect(self._toggle_live_feed_dock)
+        self.feed_btn.setFixedWidth(self.feed_btn.sizeHint().width() + 16)
+        self.toolbar.addWidget(self.feed_btn)
+
+        right_margin = QWidget()
+        right_margin.setFixedWidth(10)
+        right_margin.setStyleSheet("background: transparent; border: none;")
+        self.toolbar.addWidget(right_margin)
+
         self.apply_theme(self.high_contrast)
         QTimer.singleShot(0, self._auto_start_feed)
+
+    def _toggle_live_feed_dock(self):
+        self.feed_dock.setVisible(not self.feed_dock.isVisible())
+
 
     def _build_feed_widget(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
         row = QHBoxLayout()
         start_btn = QPushButton("Start")
+        start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         start_btn.clicked.connect(self._on_start_clicked)
         stop_btn = QPushButton("Stop")
+        stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         stop_btn.clicked.connect(self._on_stop_clicked)
         row.addWidget(start_btn)
         row.addWidget(stop_btn)
@@ -165,11 +204,15 @@ class LiveFeedWindow(MainWindow):
         self.feed_label.setPixmap(QPixmap.fromImage(image))
 
     def _on_dock_visibility(self, visible):
+        if hasattr(self, "feed_btn"):
+            self.feed_btn.setText("Close Live Feed" if visible else "Open Live Feed")
+
         if not visible:
             if not self.isMinimized():
                 self.stop_camera_feed()
         elif not self._user_stopped and self.camera_feed is None:
             self.start_camera_feed()
+
 
     def apply_theme(self, high_contrast):
         super().apply_theme(high_contrast)
