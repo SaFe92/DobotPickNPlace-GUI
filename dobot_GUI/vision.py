@@ -338,24 +338,21 @@ def process_predictions(image_bgr, result_json):
 
 
 
-def detect_aruco_and_calibrate(image=None, marker_size_mm=None, aruco_dict=None):
-    """Calibrate mm per pixel"""
+def detect_aruco_and_calibrate(image=None, aruco_dict=None):
+    """Detect the ArUco marker and return its corner coordinates."""
 
     # Capture new image if no image was provided
     if image is None: 
         image = capture_single_frame()
-    if marker_size_mm is None:
-        marker_size_mm = get_float("Calibration", "MARKER_SIZE_MM", 50.0)
     if aruco_dict is None:
         aruco_dict = get_str("Calibration", "ARUCO_DICT", "DICT_5X5_50")
 
-    # Detect the ArUco marker and compute the scale factor
+    # Detect the ArUco marker
     dict_constant = getattr(cv2.aruco, aruco_dict.upper(), cv2.aruco.DICT_5X5_50)
     aruco_dictionary = cv2.aruco.getPredefinedDictionary(dict_constant)
     detector = cv2.aruco.ArucoDetector(aruco_dictionary, cv2.aruco.DetectorParameters())
     corners, ids, _ = detector.detectMarkers(image)
 
-    mm_per_pixel = None  # Reset before computing
     c0_px = None         # Pixel position of ArUco corner C0 (the work object origin)
     disp = image.copy()  # Keep in BGR format to match the GUI display methods
 
@@ -364,20 +361,17 @@ def detect_aruco_and_calibrate(image=None, marker_size_mm=None, aruco_dict=None)
         print("Check: Is the marker fully visible, flat, and well-lit?")
         print("Check: Are you using a DICT_5X5_50 marker?")
         print("       Generate one at: https://chev.me")
-        return None, None, None, disp
+        return None, None, disp
     else:
         # Measure the side length in pixels from corner 0 to corner 1
         c = corners[0][0]
         side_px = float(np.linalg.norm(c[0] - c[1]))
-        mm_per_pixel = marker_size_mm / side_px
 
         # C0 is corner 0 of the first detected marker — this is the work object origin
         c0_px = c[0]  # (x, y) in pixels
 
         print(f"Marker detected — ID: {ids[0]}")
         print(f"Marker side: {side_px:.1f} px")
-        # print(f"Marker side: {side_px:.1f} px  |  Physical size: {marker_size_mm} mm")
-        # print(f"Scale: {mm_per_pixel:.4f} mm/pixel")
         print(f"Work object origin C0: pixel ({c0_px[0]:.1f}, {c0_px[1]:.1f})")
 
         # Draw detected marker outline and axes in BGR
@@ -424,7 +418,7 @@ def detect_aruco_and_calibrate(image=None, marker_size_mm=None, aruco_dict=None)
         cv2.circle(disp, c1_pt, 32, (255, 255, 0), -1, lineType=cv2.LINE_AA)
         draw_outlined_text('C1', (c1_pt[0] + 20, c1_pt[1] - 35), (255, 255, 0))
 
-        return mm_per_pixel, c0_px, c, disp
+        return c0_px, c, disp
 
 
 def compute_pick_targets(centroids, marker_corners, pick_z=None):

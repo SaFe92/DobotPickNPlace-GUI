@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (
     QSizePolicy, QScrollArea, QStackedWidget, QToolBar, QStyle, QStyleOptionButton, QMessageBox
 )
 
-from config_manager import CONFIG_PATH, get_float, get_int, get_str, set_value
+from config_manager import get_float, get_int, get_str, set_value
+from log_handler import open_session_log
 from functions import ( connect_robot, disconnect_robot as disconnect_robot_fn,
     move_to_home, save_current_orientation_as_home, 
     save_reference_c0, save_reference_c1, calibrate_system, run_pick, run_pick_all,
@@ -507,18 +508,6 @@ class CrossCheckBox(QCheckBox):
         painter.end()
 
 
-def open_session_log():
-    base_dir = os.path.dirname(os.path.abspath(CONFIG_PATH))
-    out_dir = os.path.normpath(os.path.join(base_dir, get_str("Camera", "OUTPUT_DIR", "./output")))
-    try:
-        os.makedirs(out_dir, exist_ok=True)
-        name = datetime.now().strftime("session_%Y%m%d_%H%M%S.log")
-        return open(os.path.join(out_dir, name), "w", encoding="utf-8")
-    except OSError as exc:
-        print(f"WARNING: Could not create session log file: {exc}", file=sys.__stderr__)
-        return None
-
-
 class LogStream(QObject):
     line_written = Signal(str, str)  # (formatted line, level)
 
@@ -883,6 +872,7 @@ class MainWindow(QMainWindow):
             "Camera": [
                 {"key": "USE_WEBCAM", "options": ["0", "1"], "desc": "Camera source: 0 = Basler camera, 1 = standard webcam."},
                 {"key": "OUTPUT_DIR", "max_len": 100, "desc": "Folder where session logs are saved (relative to config.ini)."},
+                {"key": "MAX_LOG_FILES", "max_len": 10, "type": "int", "min": 1, "desc": "Maximum number of session log files to keep. Oldest files are deleted when exceeded."},
                 {"key": "PREVIEW_WIDTH", "max_len": 10, "type": "int", "min": 2, "desc": "Preview width in pixels (displayed at half size in Live Feed). Restart needed."},
                 {"key": "PREVIEW_HEIGHT", "max_len": 10, "type": "int", "min": 2, "desc": "Preview height in pixels (displayed at half size in Live Feed). Restart needed."},
             ],
@@ -895,7 +885,6 @@ class MainWindow(QMainWindow):
                 {"key": "CONFIDENCE_THRESHOLD", "max_len": 10, "type": "float", "min": 0.0, "max": 1.0, "desc": "Minimum AI confidence (0.0–1.0). Higher = fewer false detections."},
             ],
             "Calibration": [
-                # {"key": "MARKER_SIZE_MM", "max_len": 15, "type": "float", "min": 0.1},
                 {"key": "ARUCO_DICT", "options": ["DICT_4X4_50", "DICT_5X5_50", "DICT_6X6_50", "DICT_ARUCO_ORIGINAL"], "desc": "ArUco marker dictionary used for calibration (must match printed marker)."},
             ],
             "Pick": [
@@ -1098,6 +1087,7 @@ class MainWindow(QMainWindow):
                 <ul>
                     <li><b>USE_WEBCAM:</b> Select camera source. <code>0</code> uses the industrial Basler camera via pylon (close pylon Viewer first). <code>1</code> uses a standard USB or laptop webcam via OpenCV.</li>
                     <li><b>OUTPUT_DIR:</b> Folder path (relative to <code>config.ini</code>) where session log files are stored.</li>
+                    <li><b>MAX_LOG_FILES:</b> Maximum number of session log files kept in <code>OUTPUT_DIR</code> (default: <code>30</code>). When more exist, the oldest log files are deleted automatically.</li>
                     <li><b>PREVIEW_WIDTH / PREVIEW_HEIGHT:</b> Capture and preview size in pixels (minimum <code>2</code>). The Live Feed panel displays the stream at half this size. <i>Restart required after changing.</i></li>
                 </ul>
             """),
@@ -1589,8 +1579,8 @@ class MainWindow(QMainWindow):
     def calibrate(self):
         self.tab_widget.setCurrentIndex(1)
         def task():
-            mm_per_pixel, _, marker_corners, disp = calibrate_system(self.robot)
-            if mm_per_pixel is not None and marker_corners is not None:
+            _, marker_corners, disp = calibrate_system(self.robot)
+            if marker_corners is not None:
                 self.display_in_pyside(disp, self.aruco_image_label)
                 self.marker_corners = marker_corners
         self.run_robot(task)

@@ -216,7 +216,7 @@ def save_reference_c1(robot):
         return False   
     
 def calibrate_system(robot=None, image=None):
-    """Calibrates aruco-marker to find mm_per_pixel and corners"""
+    """Detect the ArUco marker and save its pixel corners for calibration."""
     disp = None
 
     if robot is not None:
@@ -224,13 +224,13 @@ def calibrate_system(robot=None, image=None):
         success = move_to_home(robot)
         if not success:
             print("Could not reach home position, canceling calibration")
-            return None, None, None, disp
+            return None, None, disp
 
     print("Captures an image and looks for arucomarker")
-    mm_per_pixel, c0_px, marker_corners, disp = detect_aruco_and_calibrate(image=image)
-    if mm_per_pixel is None or marker_corners is None:
+    c0_px, marker_corners, disp = detect_aruco_and_calibrate(image=image)
+    if marker_corners is None:
         print("Calibration failed: No marker was found")
-        return None, None, None, disp
+        return None, None, disp
 
     # Save C0 and C1 i pixels so the calibration remains after restart of GUI
     c0_px = marker_corners[0]
@@ -241,10 +241,9 @@ def calibrate_system(robot=None, image=None):
     set_value("Calibration", "C1_PX_Y", f"{c1_px[1]:.2f}")   
 
     print("Calibration success.")
-    print(f"mm_per_pixel = {mm_per_pixel:.4f}")
     print(f"C0 = {marker_corners[0]}")
 
-    return mm_per_pixel, c0_px, marker_corners, disp
+    return c0_px, marker_corners, disp
 
 def run_pick(robot, model, marker_corners, image_callback=None,
              drop_offset_x=0, drop_offset_y=0, drop_offset_z=0):
@@ -365,9 +364,9 @@ if __name__ == "__main__":
     # model = load_roboflow_model()
 
     # if robot and model:
-    #     mm_per_pixel, marker_corners = calibrate_system(robot)
+    #     _, marker_corners, _ = calibrate_system(robot)
 
-    #     if mm_per_pixel is not None and marker_corners is not None:
+    #     if marker_corners is not None:
     #         for i in range(3):
     #             run_pick(robot, model, marker_corners)
 
