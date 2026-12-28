@@ -2,8 +2,13 @@ from dobot_pick import DobotE6, pick_object
 from config_manager import get_int, get_float, set_value
 from vision import detect_aruco_and_calibrate, capture_single_frame, run_inference, process_predictions, compute_pick_targets
 
-def connect_robot(ip=None, port=None):
-    """Connects to the robot and returns the object"""
+def connect_robot(ip=None, port=None, progress_callback=None, raise_on_error=False):
+    """Connects to the robot and returns the object."""
+    def _report(pct, msg):
+        if progress_callback is not None:
+            progress_callback(pct, msg)
+
+    robot = None
     try:
         if ip is not None:
             set_value("Robot Connection", "ROBOT_IP", ip)
@@ -12,21 +17,55 @@ def connect_robot(ip=None, port=None):
 
         speed = get_int("Robot Connection", "ROBOT_SPEED", 20)
         robot = DobotE6(ip=ip, port=port)
+
+        _report(10, f"Connecting to {ip or 'robot'}:{port or 29999}...")
         robot.connect()
+
+        _report(25, "Requesting TCP control...")
         robot.request_control()
+
+        _report(40, "Clearing robot errors...")
         robot.clear_error()
+
+        _report(55, "Enabling robot...")
         robot.enable()
+
+        _report(70, f"Setting robot speed ({speed}%)...")
         robot.set_speed(speed)
-        print(f"\nRobot mode: {robot.get_mode()}")  # Should be 5 (idle/enabled)
-        if robot.get_mode() == 5:
+
+        _report(80, "Checking robot status...")
+        mode = robot.get_mode()
+        print(f"\nRobot mode: {mode}")  # Should be 5 (idle/enabled)
+        if mode == 5:
             print("Robot ready.")
         else:
             print("Connection sequence failed.")
+            if raise_on_error:
+                raise RuntimeError(f"ROBOT_MODE_ERROR:{mode}")
 
         return robot
     except Exception as e:
+        if robot is not None:
+            try:
+                robot.disconnect()
+            except Exception:
+                pass
         print(f"Could not connect to robot: {e}")
+        if raise_on_error:
+            raise
         return None
+
+
+def disconnect_robot(robot):
+    """Safely disconnect from the robot and release its socket."""
+    if robot is None:
+        return True
+    try:
+        robot.disconnect()
+        return True
+    except Exception as e:
+        print(f"ERROR: Could not disconnect robot cleanly: {e}")
+        return False
 
 def move_to_home(robot):
     """Moves the robot to the home position"""

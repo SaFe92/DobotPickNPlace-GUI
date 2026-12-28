@@ -15,6 +15,7 @@ Students call pick_object() with coordinates from the vision pipeline.
 """
  
 import socket
+import threading
 import time
 from config_manager import get_float, get_str, get_int
 
@@ -35,6 +36,30 @@ class DobotE6:
         self.ip  = ip
         self.port = port
         self.sock = None
+        self._connected = False
+        self._lock = threading.RLock()
+
+    def _close_socket(self):
+        """Close and clear the underlying TCP socket safely."""
+        sock = self.sock
+        self.sock = None
+        self._connected = False
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+    def __del__(self):
+        try:
+            if getattr(self, "sock", None) is not None:
+                self._close_socket()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Connection
@@ -42,39 +67,75 @@ class DobotE6:
 
     def connect(self):
         """Open TCP connection to port 29999."""
-        self.ip = get_str("Robot Connection", "ROBOT_IP", self.ip)
-        self.port = get_int("Robot Connection", "ROBOT_PORT", self.port)
-        print(f"Connecting to {self.ip}:{self.port} ...")
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.sock.settimeout(10)
-        self.sock.connect((self.ip, self.port))
-        # Drain welcome banner if present
-        self.sock.settimeout(1)
-        try:
-            banner = self.sock.recv(1024).decode().strip()
-            if banner:
-                print(f"  Banner: {banner}")
-        except socket.timeout:
-            pass
-        self.sock.settimeout(10)
+        with self._lock:
+            if self.sock is not None:
+                self._close_socket()
+
+            self.ip = get_str("Robot Connection", "ROBOT_IP", self.ip)
+            self.port = get_int("Robot Connection", "ROBOT_PORT", self.port)
+            print(f"Connecting to {self.ip}:{self.port} ...")
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                sock.settimeout(10)
+                sock.connect((self.ip, self.port))
+                # Drain welcome banner if present
+                sock.settimeout(1)
+                try:
+                    banner = sock.recv(1024).decode().strip()
+                    if banner:
+                        print(f"  Banner: {banner}")
+                except socket.timeout:
+                    pass
+                sock.settimeout(10)
+            except Exception:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+                self.sock = None
+                self._connected = False
+                raise
+
+            self.sock = sock
+            self._connected = True
 
     def disconnect(self):
-        """Close the connection."""
-        if self.sock:
+        """Safely disable the robot and close the TCP connection."""
+        with self._lock:
+            if self.sock is None:
+                self._connected = False
+                return
+
             try:
-                self.sock.close()
-                print("Disconnected.")
-            except Exception:
-                print("Disconnect failed.")
-                pass
-            self.sock = None
+                if self._connected:
+                    self.sock.settimeout(2.0)
+                    suction_ok = True
+                    try:
+                        resp = self.send("ToolDO(1,0)", reconnect=False)
+                        print(f"  Suction OFF -> {resp}")
+                    except (OSError, TimeoutError) as exc:
+                        suction_ok = False
+                        print(f"WARNING: Could not turn off suction during disconnect: {exc}")
+                    except Exception as exc:
+                        print(f"WARNING: Could not turn off suction during disconnect: {exc}")
+
+                    if suction_ok:
+                        try:
+                            self.disable(reconnect=False)
+                        except Exception as exc:
+                            print(f"WARNING: Could not disable robot during disconnect: {exc}")
+            except Exception as exc:
+                print(f"WARNING: Error during robot disconnect: {exc}")
+            finally:
+                self._close_socket()
+            print("Disconnected.")
         
 
     # ------------------------------------------------------------------
     # Low-level send / receive
     # ------------------------------------------------------------------
 
-    def send(self, cmd: str) -> str:
+    def send(self, cmd: str, reconnect: bool = True) -> str:
         """Send a command string and return the raw response.
 
         V4 response format: ErrorID,{Result},CommandName(...);
@@ -82,10 +143,12 @@ class DobotE6:
 
         Some Dobot firmware versions drop the TCP connection after
         state-changing commands (ClearError, EnableRobot, etc.).
-        This method reconnects and retries once transparently.
+        This method reconnects and retries once transparently when
+        ``reconnect`` is True.
         """
         full = cmd.strip() + "\n"
-        for attempt in range(2):
+        attempts = 2 if reconnect else 1
+        for attempt in range(attempts):
             try:
                 if self.sock is None:
                     raise OSError("socket is None")
@@ -93,21 +156,18 @@ class DobotE6:
                 resp = self.sock.recv(1024).decode("utf-8").strip()
                 return resp
             except OSError:
-                if attempt == 0:
+                if reconnect and attempt == 0:
                     # Socket dropped or was never open — reconnect and retry
                     print(f"  [reconnect] {cmd.split('(')[0]} — connection dropped, reconnecting...")
-                    try:
-                        if self.sock:
-                            self.sock.close()
-                    except Exception:
-                        pass
-                    self.sock = None
+                    self._close_socket()
                     self.connect()
-                else:
+                elif reconnect:
                     raise RuntimeError(
                         f"Socket error after reconnect attempt for '{cmd}'. "
                         f"Check robot power and network."
                     )
+                else:
+                    raise
 
     @staticmethod
     def error_id(response: str) -> int:
@@ -126,6 +186,12 @@ class DobotE6:
         resp = self.send("EnableRobot()")
         print(f"  EnableRobot -> {resp}")
         time.sleep(2)
+
+    def disable(self, reconnect: bool = True) -> str:
+        """Disable the robot arm."""
+        resp = self.send("DisableRobot()", reconnect=reconnect)
+        print(f"  DisableRobot -> {resp}")
+        return resp
 
     def clear_error(self):
         """Clear controller alarms."""

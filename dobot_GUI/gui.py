@@ -1,4 +1,6 @@
+import gc
 import os
+import socket
 import sys
 import threading
 from datetime import datetime
@@ -8,17 +10,473 @@ import cv2
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Qt, QSize, QThread, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen, QTextCharFormat, QTextCursor, QImage, QPixmap, QActionGroup, QAction
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget, QTabWidget, QGridLayout, QComboBox,
+    QApplication, QCheckBox, QDialog, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+    QMainWindow, QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout, QWidget, QTabWidget, QGridLayout, QComboBox,
     QSizePolicy, QScrollArea, QStackedWidget, QToolBar, QStyle, QStyleOptionButton, QMessageBox
 )
 
 from config_manager import CONFIG_PATH, get_float, get_int, get_str, set_value
-from functions import ( connect_robot, move_to_home, save_current_orientation_as_home, 
+from functions import ( connect_robot, disconnect_robot as disconnect_robot_fn,
+    move_to_home, save_current_orientation_as_home, 
     save_reference_c0, save_reference_c1, calibrate_system, run_pick, run_pick_all,
     pack_mode, unpack_mode)
 from vision import load_model
 from themes import get_theme
+
+
+HARDWARE_SETUP_STEPS_HTML = """
+<ol>
+    <li>Turn on the Dobot and release the red <b>Emergency Stop</b> button.</li>
+    <li>Make sure the workspace is clear and the camera is firmly mounted.</li>
+    <li>Connect your computer to the same network as the robot (default IP: <code>192.168.5.1</code>).</li>
+    <li>Open <b>Dobot Studio</b>, connect to the robot, and switch it to <b>TCP mode</b> before connecting here.</li>
+</ol>
+"""
+
+
+def format_connection_error(exc, ip, port, stage="robot"):
+    """Translate connection/model exceptions into a clear human-readable message."""
+    if stage == "model":
+        if isinstance(exc, FileNotFoundError):
+            return (
+                "Connected to the robot, but the local AI model file could not be found. "
+                "Check LOCAL_WEIGHTS in Settings."
+            )
+        return f"Connected to the robot, but failed to load the AI model: {exc}"
+
+    msg = str(exc)
+    if isinstance(exc, RuntimeError) and msg.startswith("ROBOT_MODE_ERROR:"):
+        try:
+            mode = int(msg.split(":", 1)[1])
+        except ValueError:
+            mode = msg.split(":", 1)[1]
+        if mode == 9:
+            return (
+                "The robot is in an Error state (mode 9). Release the Emergency Stop button "
+                "and clear any alarms in DobotStudio Pro, then try again."
+            )
+        if mode == 4:
+            return (
+                "The robot could not be enabled (mode 4). Make sure the Emergency Stop is "
+                "released and the robot is switched to TCP mode in DobotStudio Pro."
+            )
+        if mode == -1:
+            return (
+                f"Received an unexpected response from the robot at {ip}:{port}. "
+                "Verify that the port is 29999 and the robot is in TCP mode."
+            )
+        return (
+            f"The robot connected but is not ready (mode {mode}, expected 5 = Idle/Enabled). "
+            "Check DobotStudio Pro and try again."
+        )
+
+    if isinstance(exc, (socket.timeout, TimeoutError)):
+        return (
+            f"Connection timed out while trying to reach {ip}:{port}. "
+            "Check that the robot controller is powered on, your network cable or Wi-Fi is "
+            "connected, and the IP address is correct."
+        )
+    if isinstance(exc, ConnectionRefusedError):
+        return (
+            f"Connection refused by {ip}:{port}. Check that the robot controller is powered on, "
+            "TCP mode is enabled in DobotStudio Pro, and the port number is correct."
+        )
+    if isinstance(exc, socket.gaierror):
+        return (
+            f"Could not resolve the robot address '{ip}'. "
+            "Check that the IP address is typed correctly."
+        )
+    if isinstance(exc, OSError):
+        return (
+            f"Network error while connecting to {ip}:{port}: {exc}. "
+            "Check your network connection and IP address."
+        )
+    return f"Connection failed: {exc}"
+
+
+class _ConnectSignals(QObject):
+    progress = Signal(int, str)
+    succeeded = Signal(object, object)
+    failed = Signal(str)
+    cancelled = Signal()
+
+
+class ConnectDialog(QDialog):
+    """Modal popup window guiding the user through connecting to the robot."""
+
+    _BAR_CONNECTING_STYLE = """
+        QProgressBar {
+            background-color: #07111f;
+            color: #ffffff;
+            border: 2px solid #38bdf8;
+            border-radius: 10px;
+            text-align: center;
+            font-size: 14px;
+            font-weight: bold;
+        }
+        QProgressBar::chunk {
+            background-color: #1d4ed8;
+            border-radius: 8px;
+        }
+    """
+
+    _BAR_SUCCESS_STYLE = """
+        QProgressBar {
+            background-color: #1b7f46;
+            color: #ffffff;
+            border: 2px solid #2ecc71;
+            border-radius: 10px;
+            text-align: center;
+            font-size: 14px;
+            font-weight: bold;
+        }
+        QProgressBar::chunk {
+            background-color: #1b7f46;
+            border-radius: 8px;
+        }
+    """
+
+    _BAR_ERROR_STYLE = """
+        QProgressBar {
+            background-color: #b71c1c;
+            color: #ffffff;
+            border: 2px solid #ff5252;
+            border-radius: 10px;
+            text-align: center;
+            font-size: 14px;
+            font-weight: bold;
+        }
+        QProgressBar::chunk {
+            background-color: #b71c1c;
+            border-radius: 8px;
+        }
+    """
+
+    def __init__(self, main_window, auto_close_ms=5000):
+        super().__init__(main_window)
+        self._main_window = main_window
+        self._auto_close_seconds = max(1, round(auto_close_ms / 1000))
+        self._remaining_seconds = 0
+        self._connecting = False
+        self._closed = False
+        self._signals = None
+        self._cancel_event = threading.Event()
+        self._delete_when_done = False
+
+        self._close_timer = QTimer(self)
+        self._close_timer.setInterval(1000)
+        self._close_timer.timeout.connect(self._on_close_tick)
+
+        self.setModal(True)
+        self.setWindowTitle("Connect to Robot")
+        self.setMinimumWidth(540)
+        self.setStyleSheet(main_window.theme.stylesheet)
+
+        hc = main_window.high_contrast
+        text_color = "#ffffff" if hc else "#e2ecf7"
+        border_color = "#66ccff" if hc else "#38bdf8"
+        bg_color = "#000000" if hc else "#10243e"
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(14)
+
+        # 1. Step-by-step guide (reuses exact User Guide hardware/network steps)
+        guide_box = QGroupBox("Before Connecting — Step-by-Step")
+        guide_box.setStyleSheet(f"""
+            QGroupBox {{
+                background-color: {bg_color};
+                border: 2px solid {border_color};
+                border-radius: 10px;
+                margin-top: 12px;
+                padding-top: 14px;
+                font-size: 14px;
+                font-weight: bold;
+            }}
+            QGroupBox::title {{
+                subcontrol-origin: margin;
+                left: 12px;
+                padding: 0 6px;
+                color: {border_color};
+            }}
+        """)
+        guide_layout = QVBoxLayout(guide_box)
+        guide_layout.setContentsMargins(14, 14, 14, 14)
+
+        guide_html = """
+            <style>
+                ol { margin-top: 2px; margin-bottom: 2px; padding-left: 20px; }
+                li { margin-bottom: 8px; line-height: 1.5; }
+            </style>
+        """ + HARDWARE_SETUP_STEPS_HTML
+        self.guide_label = QLabel(guide_html)
+        self.guide_label.setWordWrap(True)
+        self.guide_label.setTextFormat(Qt.RichText)
+        self.guide_label.setStyleSheet(
+            f"QLabel {{ color: {text_color}; font-size: 13px; background-color: transparent; }}"
+        )
+        guide_layout.addWidget(self.guide_label)
+        layout.addWidget(guide_box)
+
+        # 2. IP & Port inputs
+        addr_box = QGroupBox("Robot Address")
+        addr_row = QHBoxLayout(addr_box)
+        addr_row.setContentsMargins(14, 12, 14, 12)
+        addr_row.setSpacing(10)
+
+        self.ip_edit = QLineEdit(get_str("Robot Connection", "ROBOT_IP", "192.168.5.1"))
+        self.port_edit = QLineEdit(str(get_int("Robot Connection", "ROBOT_PORT", 29999)))
+        self.port_edit.setFixedWidth(80)
+
+        addr_row.addWidget(QLabel("IP:"))
+        addr_row.addWidget(self.ip_edit, stretch=1)
+        addr_row.addWidget(QLabel("Port:"))
+        addr_row.addWidget(self.port_edit)
+        layout.addWidget(addr_box)
+
+        # 3. Transforming Connect button / Progress bar
+        self.action_stack = QStackedWidget()
+        self.action_stack.setFixedHeight(52)
+
+        self.connect_btn = QPushButton("Connect")
+        self.connect_btn.setCursor(Qt.PointingHandCursor)
+        self.connect_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.connect_btn.setStyleSheet(
+            "QPushButton { font-size: 16px; font-weight: bold; border-radius: 10px; }"
+        )
+        self.connect_btn.clicked.connect(self.start_connection)
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setTextVisible(True)
+        self.progress_bar.setAlignment(Qt.AlignCenter)
+        self.progress_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.progress_bar.setStyleSheet(self._BAR_CONNECTING_STYLE)
+
+        self.action_stack.addWidget(self.connect_btn)
+        self.action_stack.addWidget(self.progress_bar)
+        layout.addWidget(self.action_stack)
+
+        # 4. Human-readable error panel & Retry button (hidden initially)
+        self.error_label = QLabel("")
+        self.error_label.setWordWrap(True)
+        self.error_label.setStyleSheet(
+            "QLabel {"
+            "  background-color: rgba(183, 28, 28, 45);"
+            "  color: #ffb3b3;"
+            "  border: 1px solid #ff5252;"
+            "  border-radius: 8px;"
+            "  padding: 10px 12px;"
+            "  font-size: 13px;"
+            "}"
+        )
+        self.error_label.hide()
+        layout.addWidget(self.error_label)
+
+        self.retry_btn = QPushButton("Try Again")
+        self.retry_btn.setCursor(Qt.PointingHandCursor)
+        self.retry_btn.setMinimumHeight(38)
+        self.retry_btn.clicked.connect(self.start_connection)
+        self.retry_btn.hide()
+        layout.addWidget(self.retry_btn)
+
+    def start_connection(self):
+        if self._connecting:
+            return
+        self._close_timer.stop()
+        self.error_label.hide()
+        self.retry_btn.hide()
+
+        ip = self.ip_edit.text().strip()
+        port_text = self.port_edit.text().strip()
+
+        if not ip:
+            self._show_error("Please enter the robot's IP address (for example 192.168.5.1).")
+            return
+
+        try:
+            port = int(port_text)
+        except ValueError:
+            self._show_error(
+                f"'{port_text}' is not a valid port number. Enter a whole number (default: 29999)."
+            )
+            return
+
+        if not (1 <= port <= 65535):
+            self._show_error(
+                f"Port {port} is out of range. Enter a port number between 1 and 65535 (default: 29999)."
+            )
+            return
+
+        self.ip_edit.setEnabled(False)
+        self.port_edit.setEnabled(False)
+        self._connecting = True
+
+        self.action_stack.setCurrentIndex(1)
+        self.progress_bar.setStyleSheet(self._BAR_CONNECTING_STYLE)
+        self.progress_bar.setValue(5)
+        self.progress_bar.setFormat(f"Connecting to {ip}:{port}...")
+
+        self._cleanup_signals()
+        self._cancel_event = threading.Event()
+        cancel_event = self._cancel_event
+        existing_model = self._main_window.model
+
+        signals = _ConnectSignals(self)
+        signals.progress.connect(self._on_progress)
+        signals.succeeded.connect(self._on_success)
+        signals.failed.connect(self._on_failure)
+        signals.cancelled.connect(self._on_cancelled)
+        self._signals = signals
+
+        def task():
+            def on_progress(pct, text):
+                if not cancel_event.is_set():
+                    signals.progress.emit(pct, text)
+
+            robot = None
+            try:
+                robot = connect_robot(
+                    ip,
+                    port,
+                    progress_callback=on_progress,
+                    raise_on_error=True,
+                )
+            except Exception as exc:
+                if cancel_event.is_set():
+                    signals.cancelled.emit()
+                else:
+                    signals.failed.emit(format_connection_error(exc, ip, port, stage="robot"))
+                return
+
+            if cancel_event.is_set():
+                disconnect_robot_fn(robot)
+                signals.cancelled.emit()
+                return
+
+            if existing_model is not None:
+                model = existing_model
+                on_progress(95, "AI model already loaded...")
+            else:
+                on_progress(90, "Loading AI model...")
+                try:
+                    model = load_model()
+                except Exception as exc:
+                    disconnect_robot_fn(robot)
+                    if cancel_event.is_set():
+                        signals.cancelled.emit()
+                    else:
+                        signals.failed.emit(format_connection_error(exc, ip, port, stage="model"))
+                    return
+                if cancel_event.is_set():
+                    disconnect_robot_fn(robot)
+                    model = None
+                    signals.cancelled.emit()
+                    return
+                if model is not None:
+                    print("Model load successfully!")
+
+            if cancel_event.is_set():
+                disconnect_robot_fn(robot)
+                model = None
+                signals.cancelled.emit()
+                return
+
+            signals.succeeded.emit(robot, model)
+
+        self._main_window.pool.start(Task(task))
+
+    def _cleanup_signals(self):
+        signals = self._signals
+        self._signals = None
+        if signals is not None:
+            for sig in (signals.progress, signals.succeeded, signals.failed, signals.cancelled):
+                try:
+                    sig.disconnect()
+                except RuntimeError:
+                    pass
+            signals.deleteLater()
+
+    def _finish_lifecycle(self):
+        self._cleanup_signals()
+        if self._delete_when_done:
+            self._delete_when_done = False
+            self._main_window._on_connect_dialog_finished(self)
+            self.deleteLater()
+
+    def _on_progress(self, pct, text):
+        if self._closed:
+            return
+        self.progress_bar.setValue(pct)
+        self.progress_bar.setFormat(text)
+
+    def _on_success(self, robot, model):
+        self._connecting = False
+        if self._closed or self._cancel_event.is_set():
+            if robot is not None:
+                self._main_window._start_tracked_task(lambda r=robot: disconnect_robot_fn(r))
+            if model is not None and model is not self._main_window.model:
+                del model
+                gc.collect()
+            self._finish_lifecycle()
+            return
+
+        self._main_window.robot = robot
+        self._main_window.model = model
+        self._main_window._update_connection_ui()
+
+        self.progress_bar.setStyleSheet(self._BAR_SUCCESS_STYLE)
+        self.progress_bar.setValue(100)
+        self._remaining_seconds = self._auto_close_seconds
+        self.progress_bar.setFormat(f"Connected! Closing in {self._remaining_seconds}s...")
+        self._close_timer.start()
+        self._finish_lifecycle()
+
+    def _on_cancelled(self):
+        self._connecting = False
+        self._finish_lifecycle()
+
+    def _on_close_tick(self):
+        self._remaining_seconds -= 1
+        if self._remaining_seconds <= 0:
+            self._close_timer.stop()
+            self.accept()
+        else:
+            self.progress_bar.setFormat(f"Connected! Closing in {self._remaining_seconds}s...")
+
+    def _show_error(self, message):
+        self.action_stack.setCurrentIndex(1)
+        self.progress_bar.setStyleSheet(self._BAR_ERROR_STYLE)
+        self.progress_bar.setValue(100)
+        self.progress_bar.setFormat("Connection Failed")
+        self.error_label.setText(message)
+        self.error_label.show()
+        self.retry_btn.show()
+
+    def _on_failure(self, message):
+        self._connecting = False
+        if not self._closed:
+            self.ip_edit.setEnabled(True)
+            self.port_edit.setEnabled(True)
+            self._show_error(message)
+        self._finish_lifecycle()
+
+    def accept(self):
+        self._close_timer.stop()
+        super().accept()
+
+    def reject(self):
+        self._closed = True
+        self._cancel_event.set()
+        self._close_timer.stop()
+        super().reject()
+
+    def closeEvent(self, event):
+        self._closed = True
+        self._cancel_event.set()
+        self._close_timer.stop()
+        super().closeEvent(event)
 
 
 class CrossCheckBox(QCheckBox):
@@ -114,12 +572,15 @@ class Task(QRunnable):
         self.signals = TaskSignals()
 
     def run(self):
+        fn = self.fn
         try:
-            result = self.fn()
+            result = fn() if fn is not None else None
             self.signals.finished.emit(result)
         except Exception as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             self.signals.error.emit(str(exc))
+        finally:
+            self.fn = None
 class MainWindow(QMainWindow):
     _display_image_requested = Signal(object, object)
 
@@ -140,6 +601,9 @@ class MainWindow(QMainWindow):
         self.robot = None
         self.model = None
         self.marker_corners = None
+        self._disconnecting = False
+        self._pending_tasks = set()
+        self._active_connect_dialog = None
 
         self.pool = QThreadPool()
         self.pool.setMaxThreadCount(1)
@@ -161,10 +625,41 @@ class MainWindow(QMainWindow):
         sys.stdout = self.out_stream
         sys.stderr = self.err_stream
 
-        # 2. Build the Home page (Connection group and Appearance toggle at the top)
+        # 2. Build the Home page (large Connect button / Connected bar, Disconnect button, and Appearance toggle)
         home_page = QWidget()
         home_layout = QVBoxLayout(home_page)
-        home_layout.addWidget(self._build_connection_group())
+        connect_section = QVBoxLayout()
+        connect_section.setSpacing(10)
+
+        self.home_connect_stack = QStackedWidget()
+        self.home_connect_stack.setFixedHeight(64)
+
+        self.home_connect_btn = QPushButton("Connect")
+        self.home_connect_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.home_connect_btn.setStyleSheet(
+            "QPushButton { font-size: 18px; font-weight: bold; }"
+        )
+        self.home_connect_btn.clicked.connect(self.open_connect_dialog)
+
+        self.home_connected_bar = QLabel("Connected!")
+        self.home_connected_bar.setAlignment(Qt.AlignCenter)
+        self.home_connected_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.home_connected_bar.setStyleSheet(self.theme.connected_bar)
+
+        self.home_connect_stack.addWidget(self.home_connect_btn)
+        self.home_connect_stack.addWidget(self.home_connected_bar)
+
+        self.home_disconnect_btn = QPushButton("Disconnect")
+        self.home_disconnect_btn.setFixedHeight(36)
+        self.home_disconnect_btn.setFixedWidth(160)
+        self.home_disconnect_btn.setCursor(Qt.PointingHandCursor)
+        self.home_disconnect_btn.setStyleSheet(self.theme.disconnect_btn)
+        self.home_disconnect_btn.clicked.connect(self.disconnect_robot)
+        self.home_disconnect_btn.hide()
+
+        connect_section.addWidget(self.home_connect_stack)
+        connect_section.addWidget(self.home_disconnect_btn, alignment=Qt.AlignHCenter)
+        home_layout.addLayout(connect_section)
         home_layout.addWidget(self._build_appearance_group())
         home_layout.addStretch(1)
 
@@ -219,7 +714,7 @@ class MainWindow(QMainWindow):
 
         if self.log_file is not None:
             print(f"Session log: {self.log_file.name}")
-        print("Ready. Enter the robot's IP and port, then press Connect.")
+        print("Ready. Press Connect to connect to the robot.")
 
         c0_x = get_float("Calibration", "C0_PX_X", 0.0)
         c0_y = get_float("Calibration", "C0_PX_Y", 0.0)
@@ -244,11 +739,19 @@ class MainWindow(QMainWindow):
         self.log.ensureCursorVisible()
 
     def closeEvent(self, event):
+        self._disconnecting = True
+        self.pool.waitForDone(5000)
+        if self.robot is not None:
+            robot = self.robot
+            self.robot = None
+            disconnect_robot_fn(robot)
+        self._release_model_memory()
         print("Session ended.")
         sys.stdout = self._orig_stdout
         sys.stderr = self._orig_stderr
         if self.log_file is not None:
             self.log_file.close()
+            self.log_file = None
         super().closeEvent(event)
 
     def add_tab(self, toolbar, group, icon, text, page_index, selected=False):
@@ -508,14 +1011,7 @@ class MainWindow(QMainWindow):
             <hr style="border: 1px solid #1e3e62; margin: 22px 0;">
 
             <p style="font-size: 19px; color: #38bdf8;"><b>Hardware &amp; Network Setup</b></p>
-            <ol>
-                <li>Turn on the Dobot controller and release the red <b>Emergency Stop</b> button.</li>
-                <li>Make sure the workspace is clear and the camera is firmly mounted.</li>
-                <li>Connect your computer to the same network as the robot (default IP: <code>192.168.5.1</code>).</li>
-                <li>Open <b>pylon Viewer</b> to check that the camera works and shows a live feed, then <b>close pylon Viewer</b> (only one program can access the camera at a time).</li>
-                <li>Open <b>Dobot Studio</b>, connect to the robot, and switch it to <b>TCP mode</b> before connecting here.</li>
-            </ol>
-        """)
+        """ + HARDWARE_SETUP_STEPS_HTML)
         must_do_lbl.setWordWrap(True)
         must_do_lbl.setTextFormat(Qt.RichText)
         must_do_lbl.setOpenExternalLinks(True)
@@ -532,9 +1028,9 @@ class MainWindow(QMainWindow):
         # Guide sections
         sections = [
             ("Connection", """
-                <p>1. Open the <b>Home</b> tab and check that the robot's <b>IP address</b> and <b>Port</b> are correct.</p>
-                <p>2. Click <b>Connect and Enable</b>. The AI model loads automatically in the background.</p>
-                <p>3. Check the log at the bottom of the window until it says both the robot and model are ready.</p>
+                <p>1. Open the <b>Home</b> tab and click the large <b>Connect</b> button to open the connection window.</p>
+                <p>2. Follow the step-by-step checklist, verify the robot's <b>IP address</b> and <b>Port</b>, and click <b>Connect</b>.</p>
+                <p>3. Watch the progress bar until it turns green (the window closes automatically after 5 seconds), or read the error message if something fails.</p>
             """),
             ("Calibration", """
                 <p>1. Go to the <b>Run</b> tab and click <b>Home</b> to move the robot to its starting position.</p>
@@ -714,26 +1210,59 @@ class MainWindow(QMainWindow):
 
 
 
-    def _build_connection_group(self):
-        box = QGroupBox("Connection")
-        row = QHBoxLayout(box)
+    def open_connect_dialog(self):
+        if self.robot is not None or self._disconnecting or self._active_connect_dialog is not None:
+            return
+        dialog = ConnectDialog(self)
+        self._active_connect_dialog = dialog
+        dialog.exec()
+        if dialog._connecting:
+            dialog._delete_when_done = True
+        else:
+            dialog._cleanup_signals()
+            if self._active_connect_dialog is dialog:
+                self._active_connect_dialog = None
+            dialog.deleteLater()
 
-        self.ip_edit = QLineEdit(get_str("Robot Connection", "ROBOT_IP", "192.168.5.1"))
-        self.port_edit = QLineEdit(str(get_int("Robot Connection", "ROBOT_PORT", 29999)))
-        self.port_edit.setFixedWidth(70)
+    def _on_connect_dialog_finished(self, dialog):
+        if self._active_connect_dialog is dialog:
+            self._active_connect_dialog = None
 
-        connect_btn = QPushButton("Connect and Enable")
-        connect_btn.clicked.connect(self.on_connect)
-        disconnect_btn = QPushButton("Disconnect")
-        disconnect_btn.clicked.connect(self.disconnect_robot)
+    def _update_connection_ui(self):
+        if self.robot is not None:
+            self.home_connect_stack.setCurrentWidget(self.home_connected_bar)
+            self.home_disconnect_btn.setText("Disconnecting..." if self._disconnecting else "Disconnect")
+            self.home_disconnect_btn.setEnabled(not self._disconnecting)
+            self.home_disconnect_btn.show()
+        else:
+            self.home_connect_stack.setCurrentWidget(self.home_connect_btn)
+            self.home_disconnect_btn.setText("Disconnect")
+            self.home_disconnect_btn.setEnabled(True)
+            self.home_disconnect_btn.hide()
 
-        row.addWidget(QLabel("IP:"))
-        row.addWidget(self.ip_edit)
-        row.addWidget(QLabel("Port:"))
-        row.addWidget(self.port_edit)
-        row.addWidget(connect_btn)
-        row.addWidget(disconnect_btn)
-        return box
+    def _release_model_memory(self):
+        self.model = None
+        gc.collect()
+        torch = sys.modules.get("torch")
+        if torch is not None:
+            try:
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                    if hasattr(torch.cuda, "ipc_collect"):
+                        torch.cuda.ipc_collect()
+            except Exception:
+                pass
+            try:
+                mps_backend = getattr(torch.backends, "mps", None)
+                if (
+                    mps_backend is not None
+                    and mps_backend.is_available()
+                    and hasattr(torch, "mps")
+                    and hasattr(torch.mps, "empty_cache")
+                ):
+                    torch.mps.empty_cache()
+            except Exception:
+                pass
 
     def _build_appearance_group(self):
         box = QGroupBox("Appearance")
@@ -755,6 +1284,8 @@ class MainWindow(QMainWindow):
 
         self.result_image_label.setStyleSheet(self.theme.image_box)
         self.aruco_image_label.setStyleSheet(self.theme.image_box)
+        self.home_connected_bar.setStyleSheet(self.theme.connected_bar)
+        self.home_disconnect_btn.setStyleSheet(self.theme.disconnect_btn)
 
         for _, _, w in self._settings_bindings:
             locked = w.isReadOnly() if isinstance(w, QLineEdit) else not w.isEnabled()
@@ -996,27 +1527,48 @@ class MainWindow(QMainWindow):
         else:
             btn.setText("Edit")
 
-    def on_connect(self):
-        try:
-            port = int(self.port_edit.text())
-        except ValueError:
-            print("ERROR: Port must be a number.", file=sys.stderr)
-            return
-        ip = self.ip_edit.text().strip() or None
-        def task():
-            robot = connect_robot(ip, port)
-            if robot is not None:
-                self.robot = robot
-        self.pool.start(Task(task))
-        if self.model is not None:
-            print("Model already loaded")
-        else:
-            self.load_AI_model()
+    def _start_tracked_task(self, fn, on_done=None):
+        """Run a callable on the worker pool and clean up signal/task references afterward."""
+        task = Task(fn)
+        self._pending_tasks.add(task)
+
+        def _handle_complete(_=None):
+            self._pending_tasks.discard(task)
+            for sig in (task.signals.finished, task.signals.error):
+                try:
+                    sig.disconnect()
+                except RuntimeError:
+                    pass
+            task.signals.deleteLater()
+            if on_done is not None:
+                on_done()
+            if not self._pending_tasks and not self._disconnecting:
+                for btn in self.run_buttons.values():
+                    btn.setEnabled(True)
+
+        task.signals.finished.connect(_handle_complete)
+        task.signals.error.connect(_handle_complete)
+        self.pool.start(task)
 
     def disconnect_robot(self):
-        if self.robot is not None:
-            self.run_robot(self.robot.disconnect)
-            self.robot = None
+        if self._disconnecting or self.robot is None:
+            return
+        self._disconnecting = True
+        for btn in self.run_buttons.values():
+            btn.setEnabled(False)
+        self._update_connection_ui()
+
+        robot = self.robot
+        self._start_tracked_task(
+            lambda r=robot: disconnect_robot_fn(r),
+            on_done=self._on_disconnect_complete,
+        )
+
+    def _on_disconnect_complete(self):
+        self.robot = None
+        self._release_model_memory()
+        self._disconnecting = False
+        self._update_connection_ui()
 
     def go_home(self):
         self.run_robot(lambda: move_to_home(self.robot))
@@ -1044,30 +1596,39 @@ class MainWindow(QMainWindow):
         self.run_robot(task)
 
     def load_AI_model(self):
+        if self._disconnecting:
+            return
+        loaded = [None]
+
         def task():
-            model = load_model()
+            loaded[0] = load_model()
+
+        def on_done():
+            model = loaded[0]
+            loaded[0] = None
+            if self._disconnecting or self.robot is None:
+                del model
+                gc.collect()
+                return
             if model is not None:
+                old_model = self.model
                 self.model = model
+                del old_model
+                gc.collect()
                 print("Model load successfully!")
-        self.pool.start(Task(task))
+
+        self._start_tracked_task(task, on_done=on_done)
 
     def run_robot(self, fn):
         """Queue a robot command on the worker thread."""
-        if self.robot is None:
+        if self._disconnecting or self.robot is None:
             print("Not connected. Press Connect first.", file=sys.stderr)
             return
 
         for btn in self.run_buttons.values():
             btn.setEnabled(False)
 
-        self._active_task = Task(fn)
-        self._active_task.signals.finished.connect(
-            lambda _: [btn.setEnabled(True) for btn in self.run_buttons.values()]
-        )
-        self._active_task.signals.error.connect(
-            lambda _: [btn.setEnabled(True) for btn in self.run_buttons.values()]
-        )
-        self.pool.start(self._active_task)
+        self._start_tracked_task(fn)
 
     def refresh_settings(self):
         for section, key, w in self._settings_bindings:

@@ -14,11 +14,46 @@ class Theme:
     divider: str
     warning_color: str
     error_color: str
+    connected_bar: str
+    disconnect_btn: str
 
 
 DEFAULT_THEME = Theme(
     warning_color="#e6a200",
     error_color="#e05555",
+    connected_bar="""
+    QLabel {
+        background-color: #1b7f46;
+        color: #ffffff;
+        border: 2px solid #2ecc71;
+        border-radius: 10px;
+        font-size: 18px;
+        font-weight: bold;
+    }
+""",
+    disconnect_btn="""
+    QPushButton {
+        background-color: #b71c1c;
+        color: #ffffff;
+        border: 2px solid #ff5252;
+        border-radius: 8px;
+        padding: 6px 16px;
+        font-size: 14px;
+        font-weight: bold;
+    }
+    QPushButton:hover {
+        background-color: #d32f2f;
+        border: 2px solid #ff8a80;
+    }
+    QPushButton:pressed {
+        background-color: #8e1515;
+    }
+    QPushButton:disabled {
+        background-color: #4a1c1c;
+        color: #b08a8a;
+        border: 2px solid #6e2c2c;
+    }
+""",
     divider="background-color: #cccccc;",
     field_locked="""
     QLineEdit, QLineEdit:read-only, QComboBox, QComboBox:disabled {
@@ -237,6 +272,39 @@ DEFAULT_THEME = Theme(
 HIGH_CONTRAST_THEME = Theme(
     warning_color="#ffd600",
     error_color="#ff4d4d",
+    connected_bar="""
+    QLabel {
+        background-color: #146c3a;
+        color: #ffffff;
+        border: 2px solid #4dff88;
+        border-radius: 10px;
+        font-size: 18px;
+        font-weight: bold;
+    }
+""",
+    disconnect_btn="""
+    QPushButton {
+        background-color: #a80000;
+        color: #ffffff;
+        border: 2px solid #ff6666;
+        border-radius: 8px;
+        padding: 6px 16px;
+        font-size: 14px;
+        font-weight: bold;
+    }
+    QPushButton:hover {
+        background-color: #cc0000;
+        border: 2px solid #ffffff;
+    }
+    QPushButton:pressed {
+        background-color: #7a0000;
+    }
+    QPushButton:disabled {
+        background-color: #330000;
+        color: #997777;
+        border: 2px solid #663333;
+    }
+""",
     divider="background-color: #ffffff;",
     field_locked="""
     QLineEdit, QLineEdit:read-only, QComboBox, QComboBox:disabled {
